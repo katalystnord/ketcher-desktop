@@ -9,6 +9,12 @@ Version numbers match the bundled Ketcher release exactly — see [CONTRIBUTING.
 
 ---
 
+## [3.22.0-rc.1] - 2026-11-29
+
+### Changed
+
+- Ketcher updated to **v3.22.0-rc.1** (259 commits past v3.21.0-rc.1). Notable changes: memory leaks in the offline Indigo worker are fixed; canvases loaded from MOL V2000 are no longer silently exported as V3000; the editor no longer crashes when hovering a selected Data S-group; atom labels and bonds no longer break when a molecule is loaded at 20% zoom; touchpad zoom is smoother; Copy, Cut and Paste buttons in macromolecules mode, with plain-text sequences on the clipboard; molecules with R-groups export plain SMILES when SMILES is asked for; a refreshed settings window, now also available in macromolecules mode; a Spanish interface localization and a restored language selector. Much of the rest is type cleanups, CI and tooling work, and macromolecule/sequence-editing fixes.
+
 ## [3.21.0] - 2026-11-29
 
 ### Changed

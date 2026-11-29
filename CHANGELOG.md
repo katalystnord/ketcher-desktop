@@ -9,6 +9,12 @@ Version numbers match the bundled Ketcher release exactly — see [CONTRIBUTING.
 
 ---
 
+## [3.21.0] - 2026-11-29
+
+### Changed
+
+- Ketcher updated to the stable **v3.21.0** release (6 commits past v3.21.0-rc.1). Fixes: monomer atomic structures are no longer affected by rotating or flipping while collapsed; bonds inside atomic structures no longer act as targets for new connections in macromolecules mode; a preview tooltip glitch is fixed.
+
 ## [3.21.0-rc.1] - 2026-11-05
 
 ### Changed

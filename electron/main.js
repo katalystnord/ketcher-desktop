@@ -25,11 +25,16 @@ protocol.registerSchemesAsPrivileged([{
 
 // In packaged app, Ketcher's built SPA lives in extraResources/ketcher-dist.
 // In dev, it lives at ketcher/example/dist relative to project root.
+//
+// The standalone build (self-contained WASM, no remote server) is the site root.
+// Since 3.23 upstream builds it with Vite, whose asset URLs are absolute
+// (/static/..., /assets/...), so serving from the folder above finds nothing and
+// the window stays blank. Relative URLs from older builds resolve here as well.
 function getKetcherDist() {
-  if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'ketcher-dist')
-  }
-  return path.join(__dirname, '..', 'ketcher', 'example', 'dist')
+  const dist = app.isPackaged
+    ? path.join(process.resourcesPath, 'ketcher-dist')
+    : path.join(__dirname, '..', 'ketcher', 'example', 'dist')
+  return path.join(dist, 'standalone')
 }
 
 function registerAppProtocol() {
@@ -61,8 +66,7 @@ function createWindow() {
     },
   })
 
-  // standalone mode: self-contained WASM build, no remote server needed
-  win.loadURL('app://localhost/standalone/index.html')
+  win.loadURL('app://localhost/index.html')
 
   // Augment clipboard copies with a chosen format (PNG/SVG/Molfile) so
   // molecules paste usefully in non-chemistry apps too. png-export.js and

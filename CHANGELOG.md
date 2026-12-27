@@ -9,6 +9,16 @@ Version numbers match the bundled Ketcher release exactly — see [CONTRIBUTING.
 
 ---
 
+## [3.23.0-rc.1] - 2026-12-27
+
+### Changed
+
+- Ketcher updated to **v3.23.0-rc.1** (436 commits past v3.22.0-rc.1), with the Indigo engine at v1.51.0-rc.1. Notable changes: molecules with a repeating-unit (SRU) S-group export to MOL V2000 again instead of failing with "Unsupported cross-bonds number"; a KET file that lists an inner S-group before the outer one no longer loads with duplicated atoms; query features are kept in more molfiles; replacing a carbon with `*` no longer keeps its hydrogens; Ctrl+A works after expanding an abbreviation; Remove Grouping no longer breaks layout and valence; thin bond settings are no longer reset; the Molecules top toolbar now matches Macromolecules; monomers can be dropped onto a bond, rotated, and reverted to their default; R-groups and enhanced stereochemistry marks are shown in macromolecules mode. Much of the rest is lint cleanup, tests and tooling.
+
+### Fixed
+
+- Upstream now builds its app with Vite, which changed how the page refers to its files and would have left the window blank. The desktop shell now serves the standalone build as its root, and the build fails if the page refers to a file that is missing.
+
 ## [3.22.0-rc.1] - 2026-11-29
 
 ### Changed

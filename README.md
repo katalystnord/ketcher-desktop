@@ -113,11 +113,11 @@ ketcher-desktop/
 └── package.json       # electron-builder config
 ```
 
-**Custom `app://` protocol** — Ketcher's SPA is served via a registered `app://localhost/` scheme rather than `file://`. This ensures absolute asset paths (produced by the React build) resolve correctly and that the renderer context is treated as secure (required for WASM execution).
+**Custom `app://` protocol** — Ketcher's SPA is served via a registered `app://localhost/` scheme rather than `file://`. This ensures absolute asset paths (produced by the Vite build) resolve correctly and that the renderer context is treated as secure (required for WASM execution).
 
-**Standalone mode** — The app loads `ketcher/example/dist/standalone/index.html`, which bundles the full Indigo WASM engine. No remote server is needed.
+**Standalone mode** — The app serves `ketcher/example/dist/standalone/` as the root of `app://localhost/`. That build bundles the full Indigo WASM engine. No remote server is needed.
 
-**Packaged resource layout** — In a packaged build, `ketcher/example/dist/` is placed into `resources/ketcher-dist/` outside the asar archive so that WASM files (which cannot be loaded from inside an asar) are accessible directly.
+**Packaged resource layout** — In a packaged build, `ketcher/example/dist/standalone/` is placed into `resources/ketcher-dist/standalone/` outside the asar archive so that WASM files (which cannot be loaded from inside an asar) are accessible directly.
 
 ---
 

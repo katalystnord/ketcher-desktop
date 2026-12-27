@@ -78,15 +78,6 @@ node "$SCRIPT_DIR/fix-ketcher-rpt2-check.cjs"
 echo "→ Building Ketcher packages (this takes a few minutes)..."
 npm --prefix "$KETCHER_DIR" run build:packages
 
-# rollup-plugin-typescript2 skips dist/script/index.d.ts due to upstream TS
-# errors in the package; patch it so ButtonsConfig is re-exported correctly.
-SCRIPT_DTS='export type { Config, ButtonsConfig } from '"'"'./builders/ketcher'"'"';
-export * from '"'"'./providers'"'"';
-export * from '"'"'./ui/views/toolbars/ArrowScroll'"'"';
-export * from '"'"'./ui/views/toolbars/ToolbarGroupItem/ToolbarMultiToolItem/usePortalStyle'"'"';'
-echo "$SCRIPT_DTS" > "$KETCHER_DIR/packages/ketcher-react/dist/script/index.d.ts"
-echo "$SCRIPT_DTS" > "$KETCHER_DIR/packages/ketcher-react/dist/cjs/script/index.d.ts"
-
 echo "→ Building Ketcher example app..."
 # DISABLE_ESLINT_PLUGIN: create-react-app runs ESLint as part of `build`, and
 # upstream's config loads eslint-plugin-jest, which resolves the *jest* package to
@@ -96,6 +87,7 @@ echo "→ Building Ketcher example app..."
 # written. We are packaging a release artifact, not linting upstream's example
 # app, and the emitted bundle is identical either way.
 DISABLE_ESLINT_PLUGIN=true npm --prefix "$KETCHER_DIR" run build:example
+node "$SCRIPT_DIR/check-dist.cjs"
 
 echo ""
 echo "✓ Ketcher built successfully → ketcher/example/dist/"

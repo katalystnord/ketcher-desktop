@@ -99,7 +99,7 @@ To change one, work on its branch in the `ketcher/` folder and export it again:
 
 ```bash
 git -C ketcher switch polymer-units
-git -C ketcher diff --binary v3.23.0-rc.1 polymer-units > patches/0001-repeating-units.patch
+git -C ketcher diff --binary v3.23.0-rc.1 polymer-units > patches/0001-editor-additions.patch
 ```
 
 When a new Ketcher release changes the same lines, the build stops and names the patch. Rebase its branch on the new release tag, then export it against that tag. Do not commit the submodule while it is on such a branch: its commits are not in epam/ketcher, so nobody else could check them out.

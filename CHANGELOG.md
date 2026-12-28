@@ -9,6 +9,12 @@ Version numbers match the bundled Ketcher release exactly — see [CONTRIBUTING.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- Repeating units of polymers: choose round, square or curly brackets in the left toolbar and click two bonds. The brackets sit on the bonds, and the atoms outside them stay as drawn, as end groups. Drag a bracket to move it to another bond, click it to change its shape, and click the n with the select tool to edit it. The S-Group dialog has the same choice of brackets. Export to CDXML and MOL V3000 still writes all brackets as square ones.
+
 ## [3.23.0-rc.1] - 2026-12-27
 
 ### Changed

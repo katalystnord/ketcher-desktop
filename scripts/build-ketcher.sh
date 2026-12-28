@@ -45,6 +45,12 @@ if [ ! -f "$KETCHER_DIR/package.json" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Our own changes to Ketcher (patches/)
+# ---------------------------------------------------------------------------
+echo "→ Applying our changes to Ketcher..."
+node "$SCRIPT_DIR/apply-patches.cjs"
+
+# ---------------------------------------------------------------------------
 # Install Ketcher dependencies and build
 # ---------------------------------------------------------------------------
 echo "→ Installing Ketcher dependencies..."

@@ -56,6 +56,7 @@ jobs:
         # So the tests exercise the same tree the release is built from. Each
         # script no-ops on Ketcher versions that do not need it.
         run: |
+          node scripts/apply-patches.cjs
           node scripts/fix-ketcher-typescript-resolution.cjs
           node scripts/fix-ketcher-tsconfig.cjs
           node scripts/fix-ketcher-jsx-namespace.cjs

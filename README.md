@@ -109,6 +109,7 @@ ketcher-desktop/
 │   ├── icon.png       # App icon — Linux (448×448 RGBA PNG)
 │   ├── icon.ico       # App icon — Windows (multi-size ICO)
 │   └── icon.icns      # App icon — macOS (multi-size ICNS)
+├── patches/           # Our own changes to Ketcher, applied by the build
 ├── ketcher/           # Git submodule → github.com/epam/ketcher
 └── package.json       # electron-builder config
 ```

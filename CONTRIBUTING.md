@@ -91,6 +91,19 @@ npm run update-ketcher
 
 Review the diff, then commit the submodule bump and rebuild. If the upstream changes break the `ButtonsConfig` shim or the `build:example` step, see gotcha #2 above.
 
+## Our own changes to Ketcher
+
+The submodule always points at an official Ketcher release. What we add to the editor itself is made on branches of [katalystnord/ketcher](https://github.com/katalystnord/ketcher), and kept here as `patches/*.patch`. `scripts/apply-patches.cjs` applies them before every build, and skips those that are in already.
+
+To change one, work on its branch in the `ketcher/` folder and export it again:
+
+```bash
+git -C ketcher switch polymer-units
+git -C ketcher diff --binary v3.23.0-rc.1 polymer-units > patches/0001-repeating-units.patch
+```
+
+When a new Ketcher release changes the same lines, the build stops and names the patch. Rebase its branch on the new release tag, then export it against that tag. Do not commit the submodule while it is on such a branch: its commits are not in epam/ketcher, so nobody else could check them out.
+
 ## Versioning
 
 **Ketcher Desktop carries the exact version of the Ketcher release it wraps.** If the submodule is at Ketcher `v3.19.0-rc.1`, `package.json` says `3.19.0-rc.1` and the release tag is `v3.19.0-rc.1`. Nothing else. The version number answers one question — *which Ketcher is inside?* — and users should be able to read it that way without a translation table.

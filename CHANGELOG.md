@@ -21,7 +21,7 @@ Version numbers match the bundled Ketcher release exactly — see [CONTRIBUTING.
 - ChemSketch files: Open reads `.sk2` files, with structures, labels, repeating units, texts, lines and arrows. Colors and line widths are not taken over, and embedded objects are left out, which the program then says. Files from between 2003 and 2018 are untested, because none could be found.
 - Write out a repeating unit as a chain: right-click its brackets, or the n, and choose Write out units.
 - Curved arrows hold on to the atoms and bonds they start and end at, and go along when those are moved, turned or flipped. Layout and Clean Up no longer make them straight.
-- More by keys: Shift+Enter gives an atom the label typed last, and without a selection the arrow keys go from atom to atom.
+- More by keys: Shift+Enter gives an atom the label that was given last, and without a selection the arrow keys go from atom to atom.
 - Turn a molecule until a bond is level or upright: right-click the bond and choose Turn molecule.
 - Save as PDF: a page of the size of the drawing, with sharp lines and letters. With a journal style set, bonds have the length on paper that the journal asks for.
 

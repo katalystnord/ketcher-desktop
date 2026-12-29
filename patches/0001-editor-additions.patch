@@ -1,9 +1,9 @@
 diff --git a/packages/ketcher-core/__tests__/application/editor/actions/arrange.test.ts b/packages/ketcher-core/__tests__/application/editor/actions/arrange.test.ts
 new file mode 100644
-index 0000000000..ac37f19ec1
+index 0000000000..f1985e248e
 --- /dev/null
 +++ b/packages/ketcher-core/__tests__/application/editor/actions/arrange.test.ts
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,116 @@
 +import {
 +  type Arrangement,
 +  fromArrangement,
@@ -11,7 +11,7 @@ index 0000000000..ac37f19ec1
 +} from 'application/editor/actions';
 +import { Render, ReStruct } from 'application/render';
 +import type { RenderOptions } from 'application/render/render.types';
-+import { Atom, Bond, Struct, Vec2 } from 'domain/entities';
++import { Atom, Bond, SGroup, Struct, Vec2 } from 'domain/entities';
 +
 +/** Molecules of two atoms: where they begin, and their width. */
 +function createRestruct(molecules: Array<[number, number, number]>): ReStruct {
@@ -69,6 +69,34 @@ index 0000000000..ac37f19ec1
 +    expect(getPositions(restruct, axis)).toEqual(before[0]);
 +  });
 +
++  it('moves the ions and labels of one S-group together', () => {
++    const restruct = createRestruct(molecules);
++    const { molecule } = restruct;
++    const group = new SGroup(SGroup.TYPES.DAT);
++    group.id = molecule.sgroups.add(group);
++    group.pp = new Vec2(5, 5);
++    Object.assign(group.data, { attached: false, absolute: false });
++    [0, 2].forEach((id) => molecule.atomAddToSGroup(group.id, id));
++    const undo = fromArrangement(restruct, { atoms: [0, 2, 4] }, 'right');
++    expect(getPositions(restruct, 'x')).toEqual([6, 7, 8, 10, 9, 10]);
++    expect(group.pp.x).toBe(11);
++    undo.perform(restruct);
++    expect(getPositions(restruct, 'x')).toEqual([0, 1, 2, 4, 9, 10]);
++    expect(group.pp.x).toBe(5);
++  });
++
++  it('goes by what is seen of a collapsed group', () => {
++    const restruct = createRestruct(molecules);
++    const { molecule } = restruct;
++    const group = new SGroup(SGroup.TYPES.SUP);
++    group.id = molecule.sgroups.add(group);
++    group.setAttr('expanded', false);
++    [2, 3].forEach((id) => molecule.atomAddToSGroup(group.id, id));
++    const { position } = group.getContractedPosition(molecule);
++    fromArrangement(restruct, { atoms: [0, 2] }, 'left');
++    expect(getPositions(restruct, 'x')[2]).toBeCloseTo(2 - position.x);
++  });
++
 +  it('needs three things for even distances', () => {
 +    const restruct = createRestruct(molecules);
 +    const before = getPositions(restruct, 'x');
@@ -94,10 +122,10 @@ index 0000000000..ac37f19ec1
 +});
 diff --git a/packages/ketcher-core/__tests__/application/editor/actions/heldArrow.test.ts b/packages/ketcher-core/__tests__/application/editor/actions/heldArrow.test.ts
 new file mode 100644
-index 0000000000..3b9feff786
+index 0000000000..ec1bded2cb
 --- /dev/null
 +++ b/packages/ketcher-core/__tests__/application/editor/actions/heldArrow.test.ts
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,242 @@
 +import {
 +  fromArrangement,
 +  fromFlip,
@@ -111,6 +139,7 @@ index 0000000000..3b9feff786
 +  Bond,
 +  getArrowHolder,
 +  getArrowSpot,
++  getNeighborSpot,
 +  putHeldArrowsBack,
 +  removeHeldArrows,
 +  RxnArrow,
@@ -232,6 +261,54 @@ index 0000000000..3b9feff786
 +    expectEnds(molecule, [0.5, 0], [4, -0.3]);
 +  });
 +
++  it('are not handed to molecules that pass, and aligning can be undone', () => {
++    const restruct = createRestruct();
++    const { molecule } = restruct;
++    [2, 3].forEach((id) => {
++      molecule.atoms.get(id)!.pp.y = 3;
++    });
++    getArrow(molecule).pos[1].y = 2.7;
++    const undo = fromArrangement(restruct, { atoms: [0, 2] }, 'right');
++    expectEnds(molecule, [4.5, 0], [4, 2.7]);
++    const redo = undo.perform(restruct);
++    expectEnds(molecule, [0.5, 0], [4, 2.7]);
++    const undoAgain = redo.perform(restruct);
++    expectEnds(molecule, [4.5, 0], [4, 2.7]);
++    undoAgain.perform(restruct);
++    expectEnds(molecule, [0.5, 0], [4, 2.7]);
++    expect(getArrow(molecule).height).toBe(1);
++  });
++
++  it('do not hold on to the preview of a template', () => {
++    const struct = createAttack();
++    [2, 3].forEach((id) => {
++      struct.atoms.get(id)!.isPreview = true;
++    });
++    expect(getArrowHolder(struct, new Vec2(4, 0))).toBeNull();
++    expect(getArrowHolder(struct, new Vec2(4.5, 0))).toBeNull();
++  });
++
++  it('can be as short as from a bond to its own atom', () => {
++    const struct = createAttack();
++    const [middle, atom] = [new Vec2(0.5, 0), new Vec2(0.9, 0)];
++    expect(getNeighborSpot(struct, middle, atom)).toEqual(new Vec2(1, 0));
++    expect(getNeighborSpot(struct, middle, new Vec2(0.55, 0))).toBeNull();
++  });
++
++  it('are found again by the hydrogens of their molecule', () => {
++    // A carbon with a hydrogen, and one without
++    const [before, after] = [createAttack(), createAttack()];
++    before.atoms.get(1)!.label = 'H';
++    before.bonds.delete(1);
++    before.atoms.delete(3);
++    after.atoms.get(3)!.label = 'H';
++    after.bonds.delete(0);
++    after.atoms.delete(1);
++    removeHeldArrows(after);
++    putHeldArrowsBack(before, after);
++    expect([...after.rxnArrows.values()][0].pos[0].x).toBeCloseTo(4.5);
++  });
++
 +  it('find their holders, and the middle of a bond', () => {
 +    const struct = createAttack();
 +    const nearBond = new Vec2(0.6, 0.2);
@@ -293,10 +370,10 @@ index 0000000000..3b9feff786
 +});
 diff --git a/packages/ketcher-core/__tests__/application/editor/actions/unitWriteOut.test.ts b/packages/ketcher-core/__tests__/application/editor/actions/unitWriteOut.test.ts
 new file mode 100644
-index 0000000000..07734cf692
+index 0000000000..e155efd6a7
 --- /dev/null
 +++ b/packages/ketcher-core/__tests__/application/editor/actions/unitWriteOut.test.ts
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,313 @@
 +import {
 +  fromBondStraightening,
 +  fromUnitWriteOut,
@@ -413,6 +490,35 @@ index 0000000000..07734cf692
 +  };
 +}
 +
++/** N-C(F)-O with a unit of C and F */
++function createChiral() {
++  const struct = createChain(['N', 'C', 'O']);
++  const side = struct.atoms.add(
++    new Atom({ label: 'F', pp: new Vec2(0.866, 1.5) }),
++  );
++  addBond(struct, 1, side);
++  return { struct, unitId: addUnit(struct, [1, side]) };
++}
++
++/** The hand of each stereocenter: along the chain, then its F */
++function getHands({ atoms, bonds }: Struct): boolean[] {
++  const all = [...bonds.values()];
++  return all
++    .filter(({ stereo }) => stereo !== Bond.PATTERN.STEREO.NONE)
++    .map(({ begin: center, stereo }) => {
++      const near = all
++        .filter(({ begin, end }) => [begin, end].includes(center))
++        .map(({ begin, end }) => atoms.get(begin === center ? end : begin)!);
++      const [p, q] = near
++        .filter(({ label }) => label !== 'F')
++        .map(({ pp }) => pp)
++        .sort((a, b) => a.x - b.x);
++      const r = near.find(({ label }) => label === 'F')!.pp;
++      const isClockwise = Vec2.cross(q.sub(p), r.sub(p)) > 0;
++      return isClockwise === (stereo === Bond.PATTERN.STEREO.UP);
++    });
++}
++
 +describe('fromUnitWriteOut', () => {
 +  it.each([
 +    [['F', 'C', 'O', 'Cl'], [1, 2], 'ht', 4, 'FCOCOCOCOCl'],
@@ -468,6 +574,40 @@ index 0000000000..07734cf692
 +    ]);
 +  });
 +
++  it.each([
++    ['after the unit', 1, 1, 2],
++    ['before the unit', 0, 1, 0],
++    ['in the unit', 2, 1, 3],
++  ])('keeps the hand of stereocenters, wedge %s', (_, bondId, begin, end) => {
++    [1, 2, 3, 4, 5].forEach((count) => {
++      const { struct, unitId } = createChiral();
++      const stereo = Bond.PATTERN.STEREO.UP;
++      Object.assign(struct.bonds.get(bondId)!, { begin, end, stereo });
++      const [hand] = getHands(struct);
++      fromUnitWriteOut(createRestruct(struct), unitId, count);
++      expect(getHands(struct)).toEqual(Array(count).fill(hand));
++    });
++  });
++
++  it('does not copy a wedge from outside', () => {
++    const struct = createChain(['N', 'C', 'C', 'C', 'Br']);
++    const stereo = Bond.PATTERN.STEREO.UP;
++    Object.assign(struct.bonds.get(2)!, { begin: 3, end: 2, stereo });
++    const unitId = addUnit(struct, [1, 2]);
++    fromUnitWriteOut(createRestruct(struct), unitId, 3);
++    const wedges = [...struct.bonds.values()].filter((bond) => bond.stereo);
++    expect(wedges.map(({ begin }) => begin)).toEqual([3]);
++  });
++
++  it('does not put two wedges on one bond', () => {
++    const { struct, unitId } = createChiral();
++    const { UP, DOWN } = Bond.PATTERN.STEREO;
++    Object.assign(struct.bonds.get(1)!, { stereo: UP });
++    Object.assign(struct.bonds.get(0)!, { begin: 1, end: 0, stereo: DOWN });
++    expect(getUnitProblem(struct, unitId)).toBeNull();
++    expect(getUnitProblem(struct, unitId, 2)).toBe('wedges');
++  });
++
 +  it('takes other groups along', () => {
 +    const struct = createChain(['F', 'C', 'O', 'C', 'Cl']);
 +    addGroup(struct, SGroup.TYPES.SUP, [2], { name: 'x', expanded: true });
@@ -511,7 +651,9 @@ index 0000000000..07734cf692
 +      'unknownOrder',
 +    );
 +    expect(getUnitProblem(struct, addUnit(struct, [0, 1]))).toBe('noUnit');
-+    expect(getUnitProblem(struct, addUnit(struct, [1, 2]))).toBeNull();
++    const unitId = addUnit(struct, [1, 2]);
++    expect(getUnitProblem(struct, unitId)).toBeNull();
++    expect(getUnitProblem(struct, unitId, 10_001)).toBe('tooLarge');
 +  });
 +
 +  it('writes out as many as there may be', () => {
@@ -547,10 +689,10 @@ index 0000000000..07734cf692
 +});
 diff --git a/packages/ketcher-core/__tests__/domain/entities/polymerChain.test.ts b/packages/ketcher-core/__tests__/domain/entities/polymerChain.test.ts
 new file mode 100644
-index 0000000000..bd1098c5b6
+index 0000000000..609175bca1
 --- /dev/null
 +++ b/packages/ketcher-core/__tests__/domain/entities/polymerChain.test.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,121 @@
 +import {
 +  Atom,
 +  Bond,
@@ -644,6 +786,28 @@ index 0000000000..bd1098c5b6
 +    );
 +  });
 +
++  it('weighs ions in the brackets with the chain', () => {
++    const struct = createPolymer(['C', 'C', 'O', 'C'], []);
++    Object.assign(struct.atoms.get(2)!, { charge: -1 });
++    struct.bonds.delete(2);
++    Object.assign(struct.atoms.get(3)!, { label: 'Na', charge: 1 });
++    const sgroup = new SGroup(SGroup.TYPES.SRU);
++    sgroup.id = struct.sgroups.add(sgroup);
++    [1, 2, 3].forEach((id) => struct.atomAddToSGroup(sgroup.id, id));
++    struct.initNeighbors();
++    const chains = getPolymerChains(struct);
++    expect(chains).toHaveLength(1);
++    expect(chains[0].units[0].formula).toContain('Na');
++    expect(chains[0].units[0].formula).toContain('O');
++  });
++
++  it('weighs the whole chain that a part is selected of', () => {
++    const struct = createPolymer(['C', 'O', 'C', 'C'], [[[1, 2], 'n']]);
++    const other = struct.atoms.add(new Atom({ label: 'C' }));
++    expect(getPolymerChains(struct, [1])).toEqual(getPolymerChains(struct));
++    expect(getPolymerChains(struct, [other])).toEqual([]);
++  });
++
 +  it('gives nothing without units, and says when an atom has no weight', () => {
 +    expect(getPolymerChains(createPolymer(['C', 'C'], []))).toEqual([]);
 +    const struct = createPolymer(['C', 'A', 'C', 'C'], [[[1, 2], 'n']]);
@@ -652,12 +816,13 @@ index 0000000000..bd1098c5b6
 +});
 diff --git a/packages/ketcher-core/__tests__/domain/entities/repeatingUnit.test.ts b/packages/ketcher-core/__tests__/domain/entities/repeatingUnit.test.ts
 new file mode 100644
-index 0000000000..22434e43bd
+index 0000000000..b285066339
 --- /dev/null
 +++ b/packages/ketcher-core/__tests__/domain/entities/repeatingUnit.test.ts
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,192 @@
 +import {
 +  Atom,
++  AttachmentGroup,
 +  Bond,
 +  type BracketShape,
 +  getBracketEnds,
@@ -734,6 +899,22 @@ index 0000000000..22434e43bd
 +    const ring = createChain(5);
 +    addBond(ring, 0, 2);
 +    expect(getUnitBetweenBonds(ring, 0, 3)).toBeNull();
++  });
++
++  it('takes along a metal over atoms of the unit, but not by its bond', () => {
++    const struct = createChain(6);
++    const metal = struct.atoms.add(new Atom({ label: 'Fe', pp: new Vec2() }));
++    const group = new AttachmentGroup({ atomIds: [2, 3] });
++    const haptic = struct.bonds.add(
++      new Bond({
++        begin: struct.addAttachmentGroup(group),
++        end: metal,
++        type: Bond.PATTERN.TYPE.HAPTIC,
++      }),
++    );
++    expect(getUnitBetweenBonds(struct, 1, 3)).toEqual([2, 3, metal]);
++    expect(isRepeatingUnit(struct, [2, 3, metal])).toBe(true);
++    expect(getUnitBetweenBonds(struct, 1, haptic)).toBeNull();
 +  });
 +
 +  it('gives the smaller part of a ring, or the one that is preferred', () => {
@@ -833,10 +1014,10 @@ index 0000000000..22434e43bd
 +});
 diff --git a/packages/ketcher-core/__tests__/domain/serializers/sk2/sk2Files.ts b/packages/ketcher-core/__tests__/domain/serializers/sk2/sk2Files.ts
 new file mode 100644
-index 0000000000..41ce256c5a
+index 0000000000..624ef9480c
 --- /dev/null
 +++ b/packages/ketcher-core/__tests__/domain/serializers/sk2/sk2Files.ts
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +/** Small ChemSketch files that were made by hand, in base64 */
 +export const SK2_FILES = {
 +  atomsAndBonds:
@@ -848,6 +1029,8 @@ index 0000000000..41ce256c5a
 +    'CgAoQykgQUNEICQkDgAuUlBULiggViAyLjAgKWkCAAABAQBgAgAAAAAeAAAA/////7AJtA0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAOAIAAAMsAQAAAQD9ACcCAAAABQgAIwAAAIA/BAAABQAEAP5/AAAAAKZDAAB5QwAAAAAAAAAAAAAAACMAAACAPwQAAAUABAD+fwAAAECRQ6hwoEMAAAAAAAAAAAAAAAAjAAAAgD8EAAAFAAQA/n8AAACAT0OocKBDAAAAAAAAAAAAAAAAIwAAAIA/BAAABQAEAP5/AAAAACZDAAB5QwAAAAAAAAAAAAAAACMAAACAPwQAAAUABAD+fwAAAIBPQ7EeMUMAAAAAAAAAAAAAAAAjAAAAgD8EAAAFAAQA/n8AAABAkUOxHjFDAAAAAAAAAAAAAAAAIwAAAIA/BAAA/v8EAP5/AAAAAHlDAAB5QwAAAAAAAAAAAAAAACMAAACAPwQAABcABAD+fwAAAAB5QwCAz0MAAAAAAAAAAAAAAAAHABwAAACAPwIAAAAAAQABAAAAAAAAAAAAAAAAAAAAABwAAACAPwIAAAEAAgABAAAAAAAAAAAAAAAAAAAAABwAAACAPwIAAAIAAwABAAAAAAAAAAAAAAAAAAAAABwAAACAPwIAAAMABAABAAAAAAAAAAAAAAAAAAAAABwAAACAPwIAAAQABQABAAAAAAAAAAAAAAAAAAAAABwAAACAPwIAAAUAAAABAAAAAAAAAAAAAAAAAAAAABwAAACAPwIAAAcABgABAAAAAAAAAAAAAAAAAAAAAP//AAABAAAAAAEAHAAAAAEBAgUAAAAABgAAAAEAAgADAAQABQAGAAAAAAAAAAgAAAAAAAAAAAAAAA==',
 +  label:
 +    'CgAoQykgQUNEICQkDgAuUlBULiggViAyLjAgKXoBAAABAQBxAQAAAAAeAAAA/////7AJtA0AAAAAAAAAAAAAAAAAAAAAAAAAAAAASQEAAAMsAQAAAQD9ADgBAAAAAQIAIwAAAIA/BAAABQAEAP5/AAAAAKZCAACmQgAAAAAAAAAAAAAAAOQAAACAPwQAAP//BAD+fwAAAAAmQwAApkIAAAAAAAAAAAEAAQMAIwAAAIA/BAAABQAEAP5/AAAAAAAAAAAAAAAAAAAAAAAAAAAAACMAAACAPwQAAAcABAD+fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAjAAAAgD8EAAAHAAQA/n8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAcAAAAgD8CAAAAAAEAAgAAAAAAAAAAAAAAAAAAAAAcAAAAgD8CAAAAAAIAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAEAENPMkgAAAAAAQAcAAAAgD8CAAAAAAEAAQAAAAAAAAAAAAAAAAAAAAD//wAAAQAAAAAAAAAAAAAIAAAAAAAAAAAAAAA=',
++  labelInLabel:
++    'CgAoQykgQUNEICQkDgAuUlBULiggViAyLjAgKbIBAAABAQCpAQAAAAAeAAAA/////7AJtA0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAgQEAAAMsAQAAAQD9AHABAAAAAQIAIwAAAIA/BAAABQAEAP5/AAAAAAAAAAAAAAAAAAAAAAAAAAAAABwBAACAPwQAAP//BAD+fwAAAACmQgAAAAAAAAAAAAAAAAEAAQIAnwAAAIA/BAAA//8EAP5/AAAAAAAAAAAAAAAAAAAAAAAAAQABAgAjAAAAgD8EAAAFAAQA/n8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAIwAAAIA/BAAABQAEAP5/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAHAAAAIA/AgAAAAABAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAgBFdAAAAAAjAAAAgD8EAAAHAAQA/n8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAcAAAAgD8CAAAAAAEAAQAAAAAAAAAAAAAAAAAAAAABAAAAAQAAAAADAE9FdAAAAAABABwAAACAPwIAAAAAAQABAAAAAAAAAAAAAAAAAAAAAP//AAABAAAAAAAAAAAAAAgAAAAAAAAAAAAAAA==',
 +  repeatingUnit:
 +    'CgAoQykgQUNEICQkDgAuUlBULiggViAyLjAgKfwBAAABAQDzAQAAAAAeAAAA/////7AJtA0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAywEAAAMsAQAAAwAMAEgAAAADAAD/////CQQAAQEAAPlCAAAmQwEAACZDAAAmQwEAACZDAACmQwEAAPlCAACmQwAAjEEBBwcHBwcHBwcHBwcHBwcHBwAAAAAMSQMAAP////8JBAABAQBAkUMAAKZDAQAAeUMAAKZDAQAAeUMAACZDAQBAkUMAACZDAACMQQEHBwcHBwcHBwcHBwcHBwcHAAABAG79ACEBAAAAAQQAIwAAAIA/BAAABQAEAP5/AAAAAKZCAAB5QwAAAAAAAAAAAAAAADUAAACAPwwAAAUABAD+fwAAAAAmQwAAeUMAAAAAAAAAAAAAAAABAAcHBwcHBwcHBwcHBwcHBwc1AAAAgD8MAAAFAAQA/n8AAAAAeUMAAHlDAAAAAAAAAAAAAAAAAQAHBwcHBwcHBwcHBwcHBwcHIwAAAIA/BAAABQAEAP5/AAAAAKZDAAB5QwAAAAAAAAAAAAAAAAMAHAAAAIA/AgAAAAABAAEAAAAAAAAAAAAAAAAAAAAAHAAAAIA/AgAAAQACAAEAAAAAAAAAAAAAAAAAAAAAHAAAAIA/AgAAAgADAAEAAAAAAAAAAAAAAAAAAAAA//8AAAEAAAAAAAAAAAAACAAAAAAAAAAAAAAA',
 +  arrows:
@@ -863,10 +1046,10 @@ index 0000000000..41ce256c5a
 +};
 diff --git a/packages/ketcher-core/__tests__/domain/serializers/sk2/sk2ToKet.test.ts b/packages/ketcher-core/__tests__/domain/serializers/sk2/sk2ToKet.test.ts
 new file mode 100644
-index 0000000000..befccd9627
+index 0000000000..38cca88644
 --- /dev/null
 +++ b/packages/ketcher-core/__tests__/domain/serializers/sk2/sk2ToKet.test.ts
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,167 @@
 +import {
 +  convertSk2ToKet,
 +  isSk2,
@@ -954,6 +1137,13 @@ index 0000000000..befccd9627
 +    expect(group.isExpanded()).toBe(false);
 +  });
 +
++  it('have labels in labels, which keep their bonds', () => {
++    const { atoms, bonds } = read('labelInLabel');
++    const bond = values(bonds).find(({ begin, end }) => begin * end === 0);
++    const other = bond?.begin === 0 ? bond.end : bond?.begin;
++    expect(atoms.get(other ?? -1)?.label).toBe('O');
++  });
++
 +  it('have brackets, which become repeating units', () => {
 +    const [group] = values(read('repeatingUnit').sgroups);
 +    expect(group.type).toBe('SRU');
@@ -1029,17 +1219,19 @@ index 0000000000..befccd9627
 +});
 diff --git a/packages/ketcher-core/src/application/editor/actions/arrange.ts b/packages/ketcher-core/src/application/editor/actions/arrange.ts
 new file mode 100644
-index 0000000000..ff913c1d98
+index 0000000000..0ba52becc2
 --- /dev/null
 +++ b/packages/ketcher-core/src/application/editor/actions/arrange.ts
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,201 @@
 +import type { ReStruct } from 'application/render';
 +import { type Struct, Vec2 } from 'domain/entities';
-+import { getHeldArrowIds } from 'domain/entities/heldArrow';
++import { followHeldArrows, getHeldArrowIds } from 'domain/entities/heldArrow';
 +import { getMolecules } from 'domain/entities/polymerChain';
++import { getVisiblePosition } from 'domain/entities/repeatingUnit';
 +import { IMAGE_KEY, MULTITAIL_ARROW_KEY } from 'domain/constants';
 +import { Action } from './action';
 +import { fromMultipleMove } from './fragment';
++import { fromArrowsReshaping } from './reaction';
 +
 +export const ARRANGEMENTS = [
 +  'left',
@@ -1130,12 +1322,13 @@ index 0000000000..ff913c1d98
 +    const bond = struct.bonds.get(bondId);
 +    if (bond) selectedAtoms.add(bond.begin).add(bond.end);
 +  });
-+  getMolecules(struct)
++  // Moving a part of an S-group moves all of it.
++  getMolecules(struct, () => true)
 +    .filter((molecule) => molecule.some((atomId) => selectedAtoms.has(atomId)))
 +    .forEach((atoms) =>
 +      addPiece(
 +        { atoms },
-+        atoms.flatMap((atomId) => struct.atoms.get(atomId)?.pp ?? []),
++        atoms.map((atomId) => getVisiblePosition(struct, atomId)),
 +      ),
 +    );
 +
@@ -1149,6 +1342,21 @@ index 0000000000..ff913c1d98
 +      ),
 +  );
 +  return pieces;
++}
++
++/** With the texts of a molecule: data of S-groups, and stereo flags. */
++function withLabels(struct: Struct, items: ArrangeableItems) {
++  if (!items.atoms) {
++    return items;
++  }
++  const fragmentIds = new Set(
++    items.atoms.flatMap((atomId) => struct.atoms.get(atomId)?.fragment ?? []),
++  );
++  // Flags that nobody has moved are put beside their molecule anyway.
++  const enhancedFlags = [...fragmentIds].filter(
++    (id) => struct.frags.get(id)?.stereoFlagPosition,
++  );
++  return { ...items, enhancedFlags, sgroupData: [] };
 +}
 +
 +function getAlignment(
@@ -1180,19 +1388,26 @@ index 0000000000..ff913c1d98
 +  how: Arrangement,
 +): Action {
 +  const action = new Action();
-+  const pieces = getPieces(restruct.molecule, selection);
++  const struct = restruct.molecule;
++  const pieces = getPieces(struct, selection);
 +  if (pieces.length < getLeastPieces(how)) {
 +    return action;
 +  }
 +
++  // On their way, molecules pass the arrows of others.
++  const getArrows = followHeldArrows(struct);
++  const putArrows = () =>
++    action.mergeWith(fromArrowsReshaping(restruct, getArrows()));
 +  const min = pieces.map((piece) => piece.min).reduce((a, b) => Vec2.min(a, b));
 +  const max = pieces.map((piece) => piece.max).reduce((a, b) => Vec2.max(a, b));
 +  const move = (piece: Piece, shift: Vec2) =>
-+    action.mergeWith(fromMultipleMove(restruct, piece.items, shift));
++    action.mergeWith(
++      fromMultipleMove(restruct, withLabels(struct, piece.items), shift),
++    );
 +
 +  if (!isDistribution(how)) {
 +    pieces.forEach((piece) => move(piece, getAlignment(how, piece, min, max)));
-+    return action;
++    return putArrows();
 +  }
 +
 +  const axis = how === 'across' ? 'x' : 'y';
@@ -1207,7 +1422,7 @@ index 0000000000..ff913c1d98
 +      move(piece, axis === 'x' ? new Vec2(shift, 0) : new Vec2(0, shift));
 +      position += getSize(piece) + gap;
 +    });
-+  return action;
++  return putArrows();
 +}
 diff --git a/packages/ketcher-core/src/application/editor/actions/bond.ts b/packages/ketcher-core/src/application/editor/actions/bond.ts
 index 2efe1a9f33..f97531780f 100644
@@ -1427,7 +1642,7 @@ index 0000000000..73ff6209da
 +  return action.perform(restruct);
 +}
 diff --git a/packages/ketcher-core/src/application/editor/actions/rotate.ts b/packages/ketcher-core/src/application/editor/actions/rotate.ts
-index 157f5e1591..bc938e0a7c 100644
+index 157f5e1591..6152c328f1 100644
 --- a/packages/ketcher-core/src/application/editor/actions/rotate.ts
 +++ b/packages/ketcher-core/src/application/editor/actions/rotate.ts
 @@ -20,6 +20,7 @@ import {
@@ -1438,13 +1653,14 @@ index 157f5e1591..bc938e0a7c 100644
    RxnArrowRotate,
    RxnPlusMove,
    SGroupDataMove,
-@@ -27,12 +28,15 @@ import {
+@@ -27,14 +28,19 @@ import {
  } from '../operations';
  import { Bond } from 'domain/entities/bond';
  import { Fragment } from 'domain/entities/fragment';
 +import { getArrowsAfterMove } from 'domain/entities/heldArrow';
  import { MonomerMicromolecule } from 'domain/entities/monomerMicromolecule';
 +import { getMolecules } from 'domain/entities/polymerChain';
++import { getVisiblePosition } from 'domain/entities/repeatingUnit';
  import type { Struct } from 'domain/entities/struct';
  import { Vec2 } from 'domain/entities/vec2';
  import type { ReStruct } from 'application/render';
@@ -1453,8 +1669,11 @@ index 157f5e1591..bc938e0a7c 100644
 +import { fromArrowsReshaping } from './reaction';
  import type { EditorSelection } from '../editor.types';
  import { FlipMonomerOperation } from 'application/editor/operations/monomer/FlipMonomerOperation';
++import { RotateMonomerOperation } from 'application/editor/operations/monomer/RotateMonomerOperation';
  import type { FlipDirection } from '../shared/utils.types';
-@@ -46,6 +50,14 @@ export function fromFlip(
+ import { flipPointByCenter, rotateDelta } from '../shared/utils';
+ 
+@@ -46,6 +52,14 @@ export function fromFlip(
  ) {
    const action = new Action();
    const structToFlip = selection ?? structSelection(reStruct.molecule);
@@ -1469,7 +1688,7 @@ index 157f5e1591..bc938e0a7c 100644
  
    action.mergeWith(
      fromStructureFlip(reStruct, structToFlip, flipDirection, center),
-@@ -53,9 +65,15 @@ export function fromFlip(
+@@ -53,9 +67,15 @@ export function fromFlip(
  
    if (structToFlip.rxnArrows) {
      action.mergeWith(
@@ -1486,7 +1705,7 @@ index 157f5e1591..bc938e0a7c 100644
  
    if (structToFlip.rxnPluses) {
      action.mergeWith(
-@@ -311,6 +329,16 @@ export function fromRotate(restruct, selection, center, angle: number) {
+@@ -311,6 +331,16 @@ export function fromRotate(restruct, selection, center, angle: number) {
      selection = structSelection(struct);
    }
  
@@ -1503,7 +1722,7 @@ index 157f5e1591..bc938e0a7c 100644
    if (selection.atoms) {
      const sgroups = getRelatedSGroupsBySelection(struct, selection.atoms);
  
-@@ -370,7 +398,9 @@ export function fromRotate(restruct, selection, center, angle: number) {
+@@ -370,7 +400,9 @@ export function fromRotate(restruct, selection, center, angle: number) {
  
    if (selection.rxnArrows) {
      selection.rxnArrows.forEach((arrowId) => {
@@ -1514,7 +1733,7 @@ index 157f5e1591..bc938e0a7c 100644
      });
    }
  
-@@ -427,3 +457,45 @@ export function fromRotate(restruct, selection, center, angle: number) {
+@@ -427,3 +459,57 @@ export function fromRotate(restruct, selection, center, angle: number) {
  
    return action.perform(restruct);
  }
@@ -1533,12 +1752,13 @@ index 157f5e1591..bc938e0a7c 100644
 +  const atoms = getMolecules(struct).find((molecule) =>
 +    molecule.includes(bond?.begin ?? -1),
 +  );
-+  const [begin, end] = [bond?.begin, bond?.end].map(
-+    (atomId) => struct.atoms.get(atomId ?? -1)?.pp,
-+  );
-+  if (!atoms || !begin || !end) {
++  const hasEnds =
++    bond && struct.atoms.has(bond.begin) && struct.atoms.has(bond.end);
++  if (!atoms || !hasEnds) {
 +    return new Action();
 +  }
++  const begin = getVisiblePosition(struct, bond.begin);
++  const end = getVisiblePosition(struct, bond.end);
 +
 +  const now = Vec2.diff(end, begin).oxAngle();
 +  const wanted = isUpright ? Math.PI / 2 : 0;
@@ -1553,19 +1773,30 @@ index 157f5e1591..bc938e0a7c 100644
 +  const enhancedFlags = [...fragments].filter(
 +    (id) => struct.frags.get(id)?.stereoFlagPosition,
 +  );
-+  return fromRotate(
++  const action = fromRotate(
 +    restruct,
 +    { atoms, enhancedFlags },
 +    Vec2.centre(begin, end),
 +    angle,
 +  );
++  // As with the rotate tool, monomers keep how far they have been turned.
++  const monomers = [...getRelatedSGroupsBySelection(struct, atoms)].filter(
++    (sgroup) => sgroup instanceof MonomerMicromolecule,
++  );
++  const turning = new Action();
++  if (monomers.some((monomer) => monomer.isExpanded())) {
++    monomers.forEach(({ id }) =>
++      turning.addOp(new RotateMonomerOperation({ id, value: angle })),
++    );
++  }
++  return action.mergeWith(turning.perform(restruct));
 +}
 diff --git a/packages/ketcher-core/src/application/editor/actions/unitWriteOut.ts b/packages/ketcher-core/src/application/editor/actions/unitWriteOut.ts
 new file mode 100644
-index 0000000000..5882a58a22
+index 0000000000..06da61ff7c
 --- /dev/null
 +++ b/packages/ketcher-core/src/application/editor/actions/unitWriteOut.ts
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,450 @@
 +import type { ReStruct } from 'application/render';
 +import { Bond } from 'domain/entities/bond';
 +import { getArrowsAfterMove } from 'domain/entities/heldArrow';
@@ -1603,9 +1834,19 @@ index 0000000000..5882a58a22
 +
 +/** More units than this are of no use in a drawing. */
 +export const MAX_WRITTEN_UNITS = 200;
++/** Nor are drawings of more atoms than this. */
++const MAX_WRITTEN_ATOMS = 20_000;
 +
 +/** Why a repeating unit cannot be written out. */
-+export type UnitProblem = 'noUnit' | 'ring' | 'differentBonds' | 'unknownOrder';
++export type UnitProblem =
++  | 'noUnit'
++  | 'ring'
++  | 'differentBonds'
++  | 'unknownOrder'
++  | 'haptic'
++  | 'monomers'
++  | 'wedges'
++  | 'tooLarge';
 +
 +/** Turning, or mirroring, from one place to another. */
 +interface Placing {
@@ -1673,17 +1914,75 @@ index 0000000000..5882a58a22
 +  return isPlain && bondsOut.length === 2 ? [bondsOut[0], bondsOut[1]] : null;
 +}
 +
++const { TYPE, STEREO } = Bond.PATTERN;
++
++/** The wedge that an atom has on this bond, if it has one. */
++const getWedge = (bond: Bond | undefined, atomId: number): number =>
++  bond?.type === TYPE.SINGLE &&
++  bond.begin === atomId &&
++  [STEREO.UP, STEREO.DOWN, STEREO.EITHER].includes(bond.stereo)
++    ? bond.stereo
++    : STEREO.NONE;
++
++function getMirrored(stereo: number): number {
++  if (stereo === STEREO.UP) return STEREO.DOWN;
++  return stereo === STEREO.DOWN ? STEREO.UP : stereo;
++}
++
++/** The wedges of both ends of the unit, and the one of the atom after it. */
++function getWedges(struct: Struct, [first, last]: [BondOut, BondOut]) {
++  const [firstBond, lastBond] = [first, last].map(({ bondId }) =>
++    struct.bonds.get(bondId),
++  );
++  return {
++    start: getWedge(firstBond, first.inside),
++    end: getWedge(lastBond, last.inside),
++    tail: getWedge(lastBond, last.outside),
++  };
++}
++
++/** Whether two atoms would need the wedge of the one bond between them. */
++function haveWedgesClash(
++  struct: Struct,
++  bonds: [BondOut, BondOut],
++  isFlipping: boolean,
++  count: number,
++): boolean {
++  if (count < 2) {
++    return false;
++  }
++  const { start, end, tail } = getWedges(struct, bonds);
++  const isEndTurned = isFlipping && count % 2 === 0;
++  if (tail && (isEndTurned ? start : end)) {
++    return true;
++  }
++  return isFlipping
++    ? Boolean(end) || (count > 2 && Boolean(start))
++    : Boolean(start && end);
++}
++
++/** Why a unit cannot be written out at all, or not so many times. */
 +export function getUnitProblem(
 +  struct: Struct,
 +  sgroupId: number,
++  count = 1,
 +): UnitProblem | null {
 +  const bonds = getBonds(struct, sgroupId);
 +  if (!bonds) {
 +    return 'noUnit';
 +  }
 +  const [first, last] = bonds;
-+  if (struct.sgroups.get(sgroupId)?.data.connectivity === 'eu') {
++  const sgroup = struct.sgroups.get(sgroupId);
++  const connectivity = sgroup?.data.connectivity;
++  const unit = new Set(sgroup?.atoms);
++  if (connectivity === 'eu') {
 +    return 'unknownOrder';
++  }
++  const isHaptic = [...struct.attachmentGroups.values()].some(({ atomIds }) =>
++    atomIds.some((atomId) => unit.has(atomId)),
++  );
++  if (isHaptic) {
++    return 'haptic';
 +  }
 +  if (
 +    struct.bonds.get(first.bondId)?.type !== struct.bonds.get(last.bondId)?.type
@@ -1691,7 +1990,17 @@ index 0000000000..5882a58a22
 +    return 'differentBonds';
 +  }
 +  const tail = getConnectedAtoms(struct, last.outside, [last.bondId]);
-+  return tail.has(first.outside) || tail.has(last.inside) ? 'ring' : null;
++  if (tail.has(first.outside) || tail.has(last.inside)) {
++    return 'ring';
++  }
++  // They would have to be turned and mirrored in the library's own way.
++  if ([...tail].some((atomId) => struct.isAtomFromMacromolecule(atomId))) {
++    return 'monomers';
++  }
++  if (haveWedgesClash(struct, bonds, connectivity === 'hh', count)) {
++    return 'wedges';
++  }
++  return unit.size * count > MAX_WRITTEN_ATOMS ? 'tooLarge' : null;
 +}
 +
 +/** Performs operations one by one, as each needs the ids of those before. */
@@ -1767,7 +2076,12 @@ index 0000000000..5882a58a22
 +  const sgroup = struct.sgroups.get(sgroupId);
 +  const bonds = getBonds(struct, sgroupId);
 +  const lastBond = struct.bonds.get(bonds?.[1].bondId ?? -1)?.clone();
-+  if (!sgroup || !bonds || !lastBond || getUnitProblem(struct, sgroupId)) {
++  if (
++    !sgroup ||
++    !bonds ||
++    !lastBond ||
++    getUnitProblem(struct, sgroupId, count)
++  ) {
 +    return new Action();
 +  }
 +
@@ -1809,30 +2123,26 @@ index 0000000000..5882a58a22
 +    )
 +    .map(([id]) => id);
 +
++  const wedges = getWedges(struct, bonds);
 +  const tail = getConnectedAtoms(struct, last.outside, [last.bondId]);
 +  steps.run(new BondDelete(last.bondId));
 +
-+  const getStereo = ({ type, stereo }: Bond, isMirrored: boolean) => {
-+    const { UP, DOWN } = Bond.PATTERN.STEREO;
-+    if (!isMirrored || type !== Bond.PATTERN.TYPE.SINGLE) return stereo;
-+    if (stereo === UP) return DOWN;
-+    return stereo === DOWN ? UP : stereo;
++  const addBond = (bond: Bond, begin: number, end: number, stereo: number) =>
++    steps.run(new BondAdd(begin, end, Object.assign(bond.clone(), { stereo })));
++  /** Each end comes with its wedge, as it is where that end is now. */
++  interface End {
++    atomId: number;
++    wedge: number;
++  }
++  const join = (inner: End, outer: End) => {
++    const isFromInner =
++      inner.wedge || outer.wedge
++        ? Boolean(inner.wedge)
++        : lastBond.begin === last.inside;
++    const [from, to] = isFromInner ? [inner, outer] : [outer, inner];
++    const stereo = lastBond.type === TYPE.SINGLE ? from.wedge : lastBond.stereo;
++    addBond(lastBond, from.atomId, to.atomId, stereo);
 +  };
-+  const addBond = (
-+    bond: Bond,
-+    begin: number,
-+    end: number,
-+    isMirrored: boolean,
-+  ) => {
-+    const copy = Object.assign(bond.clone(), {
-+      stereo: getStereo(bond, isMirrored),
-+    });
-+    steps.run(new BondAdd(begin, end, copy));
-+  };
-+  const join = (inner: number, outer: number, isMirrored: boolean) =>
-+    lastBond.begin === last.inside
-+      ? addBond(lastBond, inner, outer, isMirrored)
-+      : addBond(lastBond, outer, inner, isMirrored);
 +
 +  // The last of the placings comes first.
 +  let place = (position: Vec2) => position;
@@ -1843,9 +2153,11 @@ index 0000000000..5882a58a22
 +    isMirrored = isMirrored !== placing.isMirrored;
 +  };
 +
++  const seen = (stereo: number) => (isMirrored ? getMirrored(stereo) : stereo);
++
 +  const onward = getOnward(before, after);
 +  const added: number[] = [];
-+  let end = last.inside;
++  let end: End = { atomId: last.inside, wedge: wedges.end };
 +  for (let n = 1; n < count; n++) {
 +    const isTurned = isFlipping && n % 2 === 1;
 +    if (isFlipping) {
@@ -1861,10 +2173,17 @@ index 0000000000..5882a58a22
 +    const getCopy = (atomId: number) => atomIds.get(atomId) as number;
 +    added.push(...atomIds.values());
 +    unitBonds.forEach((bond) =>
-+      addBond(bond, getCopy(bond.begin), getCopy(bond.end), isMirrored),
++      addBond(
++        bond,
++        getCopy(bond.begin),
++        getCopy(bond.end),
++        bond.type === TYPE.SINGLE ? seen(bond.stereo) : bond.stereo,
++      ),
 +    );
-+    join(end, getCopy(isTurned ? last.inside : first.inside), isMirrored);
-+    end = getCopy(isTurned ? first.inside : last.inside);
++    const start = { atomId: getCopy(first.inside), wedge: seen(wedges.start) };
++    const finish = { atomId: getCopy(last.inside), wedge: seen(wedges.end) };
++    join(end, isTurned ? finish : start);
++    end = isTurned ? start : finish;
 +
 +    outerGroupIds.forEach((id) =>
 +      atomIds.forEach((copyId) => steps.run(new SGroupAtomAdd(id, copyId))),
@@ -1891,7 +2210,7 @@ index 0000000000..5882a58a22
 +    addPlacing(getTurned(after, [before[1], before[0]]));
 +  }
 +  moveTail(steps, struct, tail, place, isMirrored);
-+  join(end, last.outside, isMirrored);
++  join(end, { atomId: last.outside, wedge: seen(wedges.tail) });
 +  steps.run(new CalcImplicitH([...unit, ...added, last.outside]));
 +  steps.run(new FragmentStereoFlag(unitAtoms[0].atom.fragment));
 +  steps.action.operations.reverse();
@@ -1950,19 +2269,22 @@ index 08c60d0e78..5c16cb1d80 100644
    RXN_PLUS_MOVE: 'Move rxn plus',
 diff --git a/packages/ketcher-core/src/application/editor/operations/rxn/RxnArrowReshape.ts b/packages/ketcher-core/src/application/editor/operations/rxn/RxnArrowReshape.ts
 new file mode 100644
-index 0000000000..a3b5006db0
+index 0000000000..328be4897c
 --- /dev/null
 +++ b/packages/ketcher-core/src/application/editor/operations/rxn/RxnArrowReshape.ts
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,44 @@
 +import type { ReStruct } from 'application/render';
 +import type { ArrowForm } from 'domain/entities/heldArrow';
-+import { Vec2 } from 'domain/entities/vec2';
 +import Base from '../BaseOperation';
 +import { OperationType } from '../OperationType';
 +
-+/** Gives an arrow other ends, and another height if it is a curved one. */
++/**
++ * Gives an arrow other ends, and another height if it is a curved one. It keeps
++ * the differences, so that several of these can be undone in any order.
++ */
 +export class RxnArrowReshape extends Base {
 +  data: { id: number; form: ArrowForm };
++  private shift?: ArrowForm;
 +
 +  constructor(id: number, form: ArrowForm) {
 +    super(OperationType.RXN_ARROW_RESHAPE);
@@ -1974,18 +2296,42 @@ index 0000000000..a3b5006db0
 +    const arrow = restruct.molecule.rxnArrows.get(id);
 +    if (!arrow) return;
 +
-+    this.data.form = { pos: arrow.pos, height: arrow.height };
-+    arrow.pos = form.pos.map((position) => new Vec2(position));
-+    arrow.height = form.height;
++    this.shift ??= {
++      pos: form.pos.map((position, end) => position.sub(arrow.pos[end])),
++      height: (form.height ?? 0) - (arrow.height ?? 0),
++    };
++    const { pos, height = 0 } = this.shift;
++    arrow.pos = arrow.pos.map((position, end) => position.add(pos[end]));
++    if (height !== 0) {
++      arrow.height = (arrow.height ?? 0) + height;
++    }
 +    Base.invalidateItem(restruct, 'rxnArrows', id, 1);
 +  }
 +
 +  invert(): Base {
 +    const inverted = new RxnArrowReshape(this.data.id, this.data.form);
-+    inverted.data = this.data;
++    inverted.shift = this.shift && {
++      pos: this.shift.pos.map((position) => position.negated()),
++      height: -(this.shift.height ?? 0),
++    };
 +    return inverted;
 +  }
 +}
+diff --git a/packages/ketcher-core/src/application/editor/operations/rxn/RxnArrowResize.ts b/packages/ketcher-core/src/application/editor/operations/rxn/RxnArrowResize.ts
+index 65158438f6..19d4c0c9c9 100644
+--- a/packages/ketcher-core/src/application/editor/operations/rxn/RxnArrowResize.ts
++++ b/packages/ketcher-core/src/application/editor/operations/rxn/RxnArrowResize.ts
+@@ -95,9 +95,7 @@ export class RxnArrowResize extends Base {
+         current.x = previousPos1.x;
+         item.pos[1].y = anchor.y = current.y;
+         current.y = previousPos1.y;
+-      }
+-
+-      if (
++      } else if (
+         /**
+                  (anchor)
+           (pos[0])   o
 diff --git a/packages/ketcher-core/src/application/editor/operations/rxn/index.ts b/packages/ketcher-core/src/application/editor/operations/rxn/index.ts
 index 873c917bdf..8878f8cedc 100644
 --- a/packages/ketcher-core/src/application/editor/operations/rxn/index.ts
@@ -2416,10 +2762,10 @@ index 665de97476..242d43d205 100644
    pos: Vec2 | undefined,
 diff --git a/packages/ketcher-core/src/domain/entities/heldArrow.ts b/packages/ketcher-core/src/domain/entities/heldArrow.ts
 new file mode 100644
-index 0000000000..d8637183cf
+index 0000000000..7cfb205819
 --- /dev/null
 +++ b/packages/ketcher-core/src/domain/entities/heldArrow.ts
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,354 @@
 +import { getVisiblePosition } from './repeatingUnit';
 +import { RxnArrow } from './rxnArrow';
 +import type { Struct } from './struct';
@@ -2462,24 +2808,54 @@ index 0000000000..d8637183cf
 +  );
 +}
 +
++interface HoldPoint extends ArrowHolder {
++  point: Vec2;
++}
++
++/** All there is to hold on to. The preview of a template is not there yet. */
++function getHoldPoints(struct: Struct): HoldPoint[] {
++  const points = new Map<number, Vec2>();
++  struct.atoms.forEach((atom, id) => {
++    if (!atom.isPreview) points.set(id, getVisiblePosition(struct, id));
++  });
++  const result: HoldPoint[] = [...points].map(([id, point]) => ({
++    map: 'atoms',
++    id,
++    point,
++  }));
++  struct.bonds.forEach(({ begin, end }, id) => {
++    const [from, to] = [points.get(begin), points.get(end)];
++    if (from && to) {
++      result.push({ map: 'bonds', id, point: Vec2.centre(from, to) });
++    }
++  });
++  return result;
++}
++
++function getNearest(points: HoldPoint[], position: Vec2): ArrowHolder | null {
++  let holder: ArrowHolder | null = null;
++  let least = REACH;
++  points.forEach(({ map, id, point }) => {
++    const distance = Vec2.dist(point, position);
++    if (distance < least) {
++      least = distance;
++      holder = { map, id };
++    }
++  });
++  return holder;
++}
++
++const isCurved = (arrow: RxnArrow) => RxnArrow.isElliptical(arrow);
++
++const hasCurvedArrows = (struct: Struct) =>
++  [...struct.rxnArrows.values()].some(isCurved);
++
 +/** The atom or bond that the end of a curved arrow would hold on to here. */
 +export function getArrowHolder(
 +  struct: Struct,
 +  position: Vec2,
 +): ArrowHolder | null {
-+  let holder: ArrowHolder | null = null;
-+  let least = REACH;
-+  (['atoms', 'bonds'] as const).forEach((map) =>
-+    struct[map].forEach((_, id) => {
-+      const point = getHoldPoint(struct, { map, id });
-+      const distance = point ? Vec2.dist(point, position) : Infinity;
-+      if (distance < least) {
-+        least = distance;
-+        holder = { map, id };
-+      }
-+    }),
-+  );
-+  return holder;
++  return getNearest(getHoldPoints(struct), position);
 +}
 +
 +/**
@@ -2492,6 +2868,21 @@ index 0000000000..d8637183cf
 +  return new Vec2(point ?? position);
 +}
 +
++/**
++ * The point of what the end of an arrow is at, if its start is at something
++ * else. An arrow from a bond to one of its own atoms is that short.
++ */
++export function getNeighborSpot(
++  struct: Struct,
++  start: Vec2,
++  end: Vec2,
++): Vec2 | null {
++  const points = getHoldPoints(struct);
++  const [from, to] = [start, end].map((at) => getNearest(points, at));
++  const isSame = from?.map === to?.map && from?.id === to?.id;
++  return to && !isSame ? getHoldPoint(struct, to) : null;
++}
++
 +function getHoldingAtoms(struct: Struct, holder: ArrowHolder | null): number[] {
 +  if (!holder) {
 +    return [];
@@ -2501,15 +2892,56 @@ index 0000000000..d8637183cf
 +}
 +
 +export function getHeldArrowIds(struct: Struct): Set<number> {
++  if (!hasCurvedArrows(struct)) {
++    return new Set();
++  }
++  const points = getHoldPoints(struct);
 +  return new Set(
 +    [...struct.rxnArrows.entries()]
 +      .filter(
 +        ([, arrow]) =>
-+          RxnArrow.isElliptical(arrow) &&
-+          arrow.pos.some((end) => getArrowHolder(struct, end)),
++          isCurved(arrow) && arrow.pos.some((end) => getNearest(points, end)),
 +      )
 +      .map(([id]) => id),
 +  );
++}
++
++/**
++ * Remembers what holds the arrows, for when several molecules are moved one
++ * after the other and pass each other. Gives where the arrows belong then.
++ */
++export function followHeldArrows(struct: Struct): () => Map<number, ArrowForm> {
++  if (!hasCurvedArrows(struct)) {
++    return () => new Map();
++  }
++  const points = getHoldPoints(struct);
++  const arrows = [...getHeldArrowIds(struct)].flatMap((id) => {
++    const arrow = struct.rxnArrows.get(id);
++    return arrow ? [{ id, arrow }] : [];
++  });
++  const held = arrows.map(({ id, arrow }) => ({
++    id,
++    height: arrow.height,
++    ends: arrow.pos.map((end) => {
++      const holder = getNearest(points, end);
++      const point = holder && getHoldPoint(struct, holder);
++      return {
++        position: new Vec2(end),
++        holder,
++        from: point && new Vec2(point),
++      };
++    }),
++  }));
++  return () =>
++    new Map(
++      held.map(({ id, height, ends }) => {
++        const pos = ends.map(({ position, holder, from }) => {
++          const to = holder && getHoldPoint(struct, holder);
++          return from && to ? position.add(to.sub(from)) : position;
++        });
++        return [id, { pos, height }];
++      }),
++    );
 +}
 +
 +/**
@@ -2525,12 +2957,16 @@ index 0000000000..d8637183cf
 +  isMirrored = false,
 +): Map<number, ArrowForm> {
 +  const result = new Map<number, ArrowForm>();
++  if (!hasCurvedArrows(struct)) {
++    return result;
++  }
++  const points = getHoldPoints(struct);
 +  struct.rxnArrows.forEach((arrow, id) => {
-+    if (!RxnArrow.isElliptical(arrow)) return;
++    if (!isCurved(arrow)) return;
 +
 +    const isTaken = movedArrows.has(id);
 +    const ends = arrow.pos.map((position) => {
-+      const atoms = getHoldingAtoms(struct, getArrowHolder(struct, position));
++      const atoms = getHoldingAtoms(struct, getNearest(points, position));
 +      const moved = atoms.filter((atomId) => movedAtoms.has(atomId));
 +      return { position, atoms, moved };
 +    });
@@ -2577,11 +3013,10 @@ index 0000000000..d8637183cf
 +  key: string;
 +}
 +
-+/** The molecules without their hydrogens, which Indigo may add or remove. */
-+function getMolecules(struct: Struct): Molecule[] {
++function getMolecules(struct: Struct, withHydrogens: boolean): Molecule[] {
 +  const neighbors = new Map<number, number[]>();
-+  struct.atoms.forEach(({ label }, id) => {
-+    if (label !== 'H') neighbors.set(id, []);
++  struct.atoms.forEach(({ label, isotope }, id) => {
++    if (withHydrogens || label !== 'H' || isotope) neighbors.set(id, []);
 +  });
 +  struct.bonds.forEach(({ begin, end }) => {
 +    if (neighbors.has(begin) && neighbors.has(end)) {
@@ -2620,16 +3055,26 @@ index 0000000000..d8637183cf
 +
 +/**
 + * Which atom is which in a drawing that Indigo sent back. Molecules can come in
-+ * another order, but the atoms of one do not.
++ * another order, but the atoms of one do not. Hydrogens may come and go, so
++ * those that have kept theirs are looked for first.
 + */
 +function getSameAtoms(before: Struct, after: Struct): Map<number, number> {
 +  const result = new Map<number, number>();
-+  const left = getMolecules(after);
-+  getMolecules(before).forEach(({ atomIds, key }) => {
-+    const index = left.findIndex((molecule) => molecule.key === key);
-+    if (index < 0) return;
-+    const [same] = left.splice(index, 1);
-+    atomIds.forEach((id, place) => result.set(id, same.atomIds[place]));
++  const taken = new Set<number>();
++  [true, false].forEach((withHydrogens) => {
++    const left = getMolecules(after, withHydrogens).filter(
++      ({ atomIds }) => !atomIds.some((id) => taken.has(id)),
++    );
++    getMolecules(before, withHydrogens).forEach(({ atomIds, key }) => {
++      if (atomIds.some((id) => result.has(id))) return;
++      const index = left.findIndex((molecule) => molecule.key === key);
++      if (index < 0) return;
++      const [same] = left.splice(index, 1);
++      atomIds.forEach((id, place) => {
++        result.set(id, same.atomIds[place]);
++        taken.add(same.atomIds[place]);
++      });
++    });
 +  });
 +  return result;
 +}
@@ -2652,8 +3097,9 @@ index 0000000000..d8637183cf
 +    );
 +    return newId === null ? null : { map, id: newId };
 +  };
++  const points = getHoldPoints(before);
 +  const getNewEnd = (position: Vec2): Vec2 | null => {
-+    const holder = getArrowHolder(before, position);
++    const holder = getNearest(points, position);
 +    const newHolder = holder && getNewHolder(holder);
 +    const from = holder && getHoldPoint(before, holder);
 +    const to = newHolder && getHoldPoint(after, newHolder);
@@ -2690,10 +3136,10 @@ index 0441e4c535..907a30de9d 100644
  export * from './struct';
 diff --git a/packages/ketcher-core/src/domain/entities/polymerChain.ts b/packages/ketcher-core/src/domain/entities/polymerChain.ts
 new file mode 100644
-index 0000000000..3e2242fa74
+index 0000000000..a31e827e6d
 --- /dev/null
 +++ b/packages/ketcher-core/src/domain/entities/polymerChain.ts
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,240 @@
 +import { Elements } from 'domain/constants';
 +import type { Atom } from './atom';
 +import { SGroup } from './sgroup';
@@ -2772,8 +3218,14 @@ index 0000000000..3e2242fa74
 +  }
 +}
 +
-+/** The atoms of each molecule. */
-+export function getMolecules(struct: Struct): number[][] {
++/**
++ * The atoms of each molecule. S-groups can hold several together, such as the
++ * brackets around a salt.
++ */
++export function getMolecules(
++  struct: Struct,
++  isHoldingTogether: (sgroup: SGroup) => boolean = () => false,
++): number[][] {
 +  const neighbors = new Map<number, number[]>();
 +  // A haptic bond can end at a group of atoms.
 +  const getAtomIds = (endId: number) =>
@@ -2785,6 +3237,15 @@ index 0000000000..3e2242fa74
 +    ends.forEach((atomId) =>
 +      neighbors.set(atomId, [...(neighbors.get(atomId) ?? []), ...ends]),
 +    );
++  });
++
++  struct.sgroups.forEach((sgroup) => {
++    if (!isHoldingTogether(sgroup)) return;
++    const [first, ...others] = sgroup.atoms;
++    others.forEach((atomId) => {
++      neighbors.set(first, [...(neighbors.get(first) ?? []), atomId]);
++      neighbors.set(atomId, [...(neighbors.get(atomId) ?? []), first]);
++    });
 +  });
 +
 +  const seen = new Set<number>();
@@ -2860,8 +3321,14 @@ index 0000000000..3e2242fa74
 +  return { units, ends: ends.build(), isOpen, isUnknown };
 +}
 +
-+/** The molecules of a structure that have repeating units. */
-+export function getPolymerChains(struct: Struct): PolymerChain[] {
++/**
++ * The molecules that have repeating units. Of a selection these are the whole
++ * chains it is in, as a part of one is not a polymer.
++ */
++export function getPolymerChains(
++  struct: Struct,
++  selectedAtomIds: Iterable<number> = struct.atoms.keys(),
++): PolymerChain[] {
 +  const hasUnits = [...struct.sgroups.values()].some(
 +    ({ type }) => type === SGroup.TYPES.SRU,
 +  );
@@ -2869,13 +3336,21 @@ index 0000000000..3e2242fa74
 +    return [];
 +  }
 +
-+  const copy = struct.clone();
++  const copyIds = new Map<number, number>();
++  const copy = struct.clone(null, null, false, copyIds);
 +  // Those of atoms in collapsed groups may not have been calculated.
 +  copy.setImplicitHydrogen(undefined, true);
-+  return getMolecules(copy).flatMap((molecule) => {
-+    const chain = getChain(copy, molecule);
-+    return chain ? [chain] : [];
-+  });
++  const selected = new Set(
++    [...selectedAtomIds].map((atomId) => copyIds.get(atomId)),
++  );
++  // Ions in the brackets with a chain belong to it.
++  return getMolecules(copy, ({ type }) => type === SGroup.TYPES.SRU).flatMap(
++    (molecule) => {
++      const isSelected = molecule.some((atomId) => selected.has(atomId));
++      const chain = isSelected ? getChain(copy, molecule) : null;
++      return chain ? [chain] : [];
++    },
++  );
 +}
 +
 +/** The weight of a chain with so many of each unit. */
@@ -2907,10 +3382,10 @@ index 0000000000..3e2242fa74
 +}
 diff --git a/packages/ketcher-core/src/domain/entities/repeatingUnit.ts b/packages/ketcher-core/src/domain/entities/repeatingUnit.ts
 new file mode 100644
-index 0000000000..5eadeda758
+index 0000000000..09dde8b165
 --- /dev/null
 +++ b/packages/ketcher-core/src/domain/entities/repeatingUnit.ts
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,302 @@
 +import { SGroup } from './sgroup';
 +import type { Struct } from './struct';
 +import { Vec2 } from './vec2';
@@ -2971,7 +3446,11 @@ index 0000000000..5eadeda758
 +
 +function getBondsOut(struct: Struct, atoms: Set<number>): AtomAndOutside[] {
 +  const result: AtomAndOutside[] = [];
-+  struct.bonds.forEach(({ begin, end }) => {
++  struct.bonds.forEach((bond) => {
++    // A haptic bond to a group of atoms is where the first of them is.
++    const [begin, end] = [bond.begin, bond.end].map(
++      (id) => struct.attachmentGroups.get(id)?.atomIds[0] ?? id,
++    );
 +    if (atoms.has(begin) && !atoms.has(end)) {
 +      result.push([begin, end]);
 +    } else if (atoms.has(end) && !atoms.has(begin)) {
@@ -3007,10 +3486,17 @@ index 0000000000..5eadeda758
 +  cutBondIds: number[],
 +): Set<number> {
 +  const neighbors = new Map<number, number[]>();
++  // A haptic bond can end at a group of atoms.
++  const getAtomIds = (endId: number) =>
++    struct.atoms.has(endId)
++      ? [endId]
++      : (struct.attachmentGroups.get(endId)?.atomIds ?? []);
 +  struct.bonds.forEach(({ begin, end }, bondId) => {
 +    if (cutBondIds.includes(bondId)) return;
-+    neighbors.set(begin, [...(neighbors.get(begin) ?? []), end]);
-+    neighbors.set(end, [...(neighbors.get(end) ?? []), begin]);
++    const ends = [...getAtomIds(begin), ...getAtomIds(end)];
++    ends.forEach((atomId) =>
++      neighbors.set(atomId, [...(neighbors.get(atomId) ?? []), ...ends]),
++    );
 +  });
 +
 +  const part = new Set<number>();
@@ -3044,6 +3530,10 @@ index 0000000000..5eadeda758
 +  const first = struct.bonds.get(firstBondId);
 +  const second = struct.bonds.get(secondBondId);
 +  if (!first || !second || firstBondId === secondBondId) {
++    return null;
++  }
++  const ends = [first.begin, first.end, second.begin, second.end];
++  if (!ends.every((atomId) => struct.atoms.has(atomId))) {
 +    return null;
 +  }
 +
@@ -3431,11 +3921,14 @@ index 0000000000..eb4aba91b4
 +export { isSk2, Sk2Error } from './sk2File';
 diff --git a/packages/ketcher-core/src/domain/serializers/sk2/sk2Drawing.ts b/packages/ketcher-core/src/domain/serializers/sk2/sk2Drawing.ts
 new file mode 100644
-index 0000000000..69b339096f
+index 0000000000..04fde68228
 --- /dev/null
 +++ b/packages/ketcher-core/src/domain/serializers/sk2/sk2Drawing.ts
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,162 @@
 +import { Vec2 } from 'domain/entities/vec2';
++
++/** Looking for rings takes long in bigger molecules. */
++const MAX_ATOMS_WITH_RINGS = 300;
 +
 +export interface DrawnAtom {
 +  label: string;
@@ -3536,9 +4029,12 @@ index 0000000000..69b339096f
 +      const getNext = () =>
 +        this.getNeighbors(atomId).filter((id) => !done.has(id));
 +
-+      const ring = getNext()
-+        .map((id) => this.getRing(atomId, id))
-+        .find((found) => found !== null);
++      let ring: number[] | null = null;
++      if (this.atoms.length <= MAX_ATOMS_WITH_RINGS) {
++        for (const id of getNext()) {
++          ring ??= this.getRing(atomId, id);
++        }
++      }
 +      if (ring?.slice(1).every((id) => !done.has(id))) {
 +        const radius = length / 2 / Math.sin(Math.PI / ring.length);
 +        const out = new Vec2(Math.cos(angle), Math.sin(angle));
@@ -4123,10 +4619,10 @@ index 0000000000..ac81741886
 +}
 diff --git a/packages/ketcher-core/src/domain/serializers/sk2/sk2ToKet.ts b/packages/ketcher-core/src/domain/serializers/sk2/sk2ToKet.ts
 new file mode 100644
-index 0000000000..a37b1f3de5
+index 0000000000..2699eb1231
 --- /dev/null
 +++ b/packages/ketcher-core/src/domain/serializers/sk2/sk2ToKet.ts
-@@ -0,0 +1,715 @@
+@@ -0,0 +1,740 @@
 +import { Elements } from 'domain/constants/elements';
 +import { Bond } from 'domain/entities/bond';
 +import { RxnArrowMode } from 'domain/entities/rxnArrow';
@@ -4202,6 +4698,12 @@ index 0000000000..a37b1f3de5
 +  position: Vec2;
 +  size: Vec2;
 +  paragraphs: TextPart[][];
++}
++
++/** What a label has become, and which of the atoms bonds go to */
++interface AddedAtoms {
++  members: number[];
++  wayOut?: number;
 +}
 +
 +interface DrawnGroup {
@@ -4320,7 +4822,7 @@ index 0000000000..a37b1f3de5
 +  private pluses: Vec2[] = [];
 +  private readonly texts: DrawnText[] = [];
 +  private readonly brackets: Sk2Bracket[] = [];
-+  private readonly tied = new Map<string, number[]>();
++  private readonly tied = new Map<string, Set<number>>();
 +  private offset = new Vec2();
 +
 +  addPage(page: Sk2Page): void {
@@ -4468,20 +4970,26 @@ index 0000000000..a37b1f3de5
 +
 +  // ---- molecules ----
 +
-+  private addMolecule(molecule: Sk2Molecule): void {
++  /**
++   * Gives which atom each has become. Of a label that stands for several it is
++   * the one that has the bonds.
++   */
++  private addMolecule(molecule: Sk2Molecule): (number | undefined)[] {
 +    const isCenter = (index: number) =>
 +      molecule.atoms[index].element === DUMMY_POINT &&
 +      molecule.spread.some(
 +        ({ center, bondIds }) => center === index && bondIds.length > 0,
 +      );
-+    // The atom that has the bonds of each
 +    const ids = molecule.atoms.map((atom, index) => {
-+      const members = isCenter(index) ? [] : this.addAtom(atom);
-+      atom.ties.forEach((tie) =>
-+        this.tied.set(tie, [...(this.tied.get(tie) ?? []), ...members]),
-+      );
-+      return members[atom.fragment?.wayOut ?? 0] ?? members[0];
-+    }) as (number | undefined)[];
++      if (isCenter(index)) return undefined;
++      const { members, wayOut } = this.addAtom(atom);
++      new Set(atom.ties).forEach((tie) => {
++        const tied = this.tied.get(tie) ?? new Set();
++        members.forEach((id) => tied.add(id));
++        this.tied.set(tie, tied);
++      });
++      return wayOut;
++    });
 +
 +    molecule.bonds.forEach((bond) => {
 +      const [begin, end] = bond.ends.map((index) => ids[index]);
@@ -4522,6 +5030,7 @@ index 0000000000..a37b1f3de5
 +        this.addHaptic(atomIds, others);
 +      }
 +    });
++    return ids;
 +  }
 +
 +  private addHaptic(atomIds: number[], others: number[]): void {
@@ -4563,7 +5072,7 @@ index 0000000000..a37b1f3de5
 +  }
 +
 +  /** Adds an atom, or all of those that its label stands for. */
-+  private addAtom(raw: Sk2Atom): number[] {
++  private addAtom(raw: Sk2Atom): AddedAtoms {
 +    const position = raw.position.add(this.offset);
 +    if (raw.fragment && raw.fragment.atoms.length > 0) {
 +      return this.addFoldedGroup(raw.fragment, raw.label, position);
@@ -4583,12 +5092,19 @@ index 0000000000..a37b1f3de5
 +    }
 +    if (label === undefined) {
 +      this.leftOut.add('unknown');
-+      return [];
++      return { members: [] };
 +    }
 +    // ChemSketch makes up charges for metals with many bonds.
 +    const isMadeUp = !raw.isChargeSet && HAPTIC_BOND_ALLOWED_METALS.has(label);
 +    const charge = isMadeUp ? 0 : raw.charge;
-+    return [this.drawing.addAtom({ label, position, charge, isotope, rgroup })];
++    const id = this.drawing.addAtom({
++      label,
++      position,
++      charge,
++      isotope,
++      rgroup,
++    });
++    return { members: [id], wayOut: id };
 +  }
 +
 +  /** A label with a structure behind it is a group that is folded up. */
@@ -4596,14 +5112,14 @@ index 0000000000..a37b1f3de5
 +    fragment: Sk2Molecule,
 +    name: string,
 +    position: Vec2,
-+  ): number[] {
++  ): AddedAtoms {
 +    const inside = new Sk2Converter();
-+    inside.addMolecule(fragment);
++    const insideIds = inside.addMolecule(fragment);
 +    inside.leftOut.forEach((what) => this.leftOut.add(what));
 +    const { atoms, bonds } = inside.drawing;
-+    if (atoms.length === 0) return [];
++    if (atoms.length === 0) return { members: [] };
 +    // Nothing says where the atoms are.
-+    const start = atoms[fragment.wayOut] ? fragment.wayOut : 0;
++    const start = insideIds[fragment.wayOut] ?? 0;
 +    inside.drawing.layOutFrom(start, BOND);
 +    const middle = atoms
 +      .reduce((sum, atom) => sum.add(atom.position), new Vec2())
@@ -4624,17 +5140,22 @@ index 0000000000..a37b1f3de5
 +      fields: { type: 'SUP', name },
 +      attachmentAtom: atomIds[start],
 +    });
-+    return atomIds;
++    return { members: atomIds, wayOut: atomIds[start] };
 +  }
 +
 +  // ---- brackets ----
 +
 +  private addBrackets(): void {
-+    const ties = [...new Set(this.brackets.map(({ tie }) => tie))].sort();
-+    ties.forEach((tie) => {
-+      const pair = this.brackets.filter((bracket) => bracket.tie === tie);
++    const pairs = new Map<string, Sk2Bracket[]>();
++    this.brackets.forEach((bracket) => {
++      const pair = pairs.get(bracket.tie) ?? [];
++      pair.push(bracket);
++      pairs.set(bracket.tie, pair);
++    });
++    [...pairs.keys()].sort().forEach((tie) => {
++      const pair = pairs.get(tie) ?? [];
 +      const subscript = pair.find(({ label }) => label)?.label ?? '';
-+      const atomIds = this.tied.get(tie) ?? [];
++      const atomIds = [...(this.tied.get(tie) ?? [])];
 +      if (atomIds.length > 0 && /^[\p{L}\p{N}][^+-]*$/u.test(subscript)) {
 +        const side = { type: getBracketShape(pair[0].type) };
 +        const brackets = { opening: side, closing: side };
@@ -5079,7 +5600,7 @@ index 06774cbf00..ccea3a177a 100644
      "editSelectedAtomsEllipsis": "Edit selected atoms...",
      "editSelectedBondsEllipsis": "Edit selected bonds...",
 diff --git a/packages/ketcher-react/src/locales/en/dialogs.json b/packages/ketcher-react/src/locales/en/dialogs.json
-index 2b51d2cf9b..0978119d18 100644
+index 2b51d2cf9b..d0cb4b7552 100644
 --- a/packages/ketcher-react/src/locales/en/dialogs.json
 +++ b/packages/ketcher-react/src/locales/en/dialogs.json
 @@ -51,7 +51,13 @@
@@ -5112,7 +5633,7 @@ index 2b51d2cf9b..0978119d18 100644
        "dialogTitle": "Calculated Values",
        "chemicalFormula": "Chemical Formula",
        "molecularWeight": "Molecular Weight",
-@@ -220,6 +234,16 @@
+@@ -220,6 +234,20 @@
        "dialogTitle": "S-Group Properties",
        "typeLabel": "Type"
      },
@@ -5123,13 +5644,17 @@ index 2b51d2cf9b..0978119d18 100644
 +        "noUnit": "These brackets do not enclose a repeating unit.",
 +        "ring": "The two ends of this unit are connected to each other outside of the brackets.",
 +        "differentBonds": "The two bonds that the brackets are on must be of the same type.",
-+        "unknownOrder": "How the units follow each other is not known: this one is marked either/unknown."
++        "unknownOrder": "How the units follow each other is not known: this one is marked either/unknown.",
++        "haptic": "This unit has atoms that a metal is bonded to all at once. Those cannot be written out.",
++        "monomers": "The chain after this unit has monomers from the library. It cannot be written out.",
++        "wedges": "Two stereocenters would meet at one bond between the units, and a bond has only one wedge. Put the wedge of one of them on another of its bonds.",
++        "tooLarge": "That would be more atoms than can be drawn. Choose fewer units."
 +      }
 +    },
      "labelEditDialog": {
        "dialogTitle": "Label Edit"
      },
-@@ -387,6 +411,13 @@
+@@ -387,6 +415,13 @@
            "title": "Polymer label",
            "invalidMessage": "SRU subscript should not be empty and contain double quotes"
          },
@@ -5193,7 +5718,7 @@ index 4f30b3f792..eb263a8c10 100644
      "editSelectedAtomsEllipsis": "Editar átomos seleccionados...",
      "editSelectedBondsEllipsis": "Editar enlaces seleccionados...",
 diff --git a/packages/ketcher-react/src/locales/es/dialogs.json b/packages/ketcher-react/src/locales/es/dialogs.json
-index a1243f753e..c97949b602 100644
+index a1243f753e..5460460fb2 100644
 --- a/packages/ketcher-react/src/locales/es/dialogs.json
 +++ b/packages/ketcher-react/src/locales/es/dialogs.json
 @@ -51,7 +51,13 @@
@@ -5226,7 +5751,7 @@ index a1243f753e..c97949b602 100644
        "dialogTitle": "Valores calculados",
        "chemicalFormula": "Fórmula química",
        "molecularWeight": "Peso molecular",
-@@ -220,6 +234,16 @@
+@@ -220,6 +234,20 @@
        "dialogTitle": "Propiedades del grupo S",
        "typeLabel": "Tipo"
      },
@@ -5237,13 +5762,17 @@ index a1243f753e..c97949b602 100644
 +        "noUnit": "Estos corchetes no encierran una unidad repetitiva.",
 +        "ring": "Los dos extremos de esta unidad están conectados entre sí fuera de los corchetes.",
 +        "differentBonds": "Los dos enlaces en los que están los corchetes deben ser del mismo tipo.",
-+        "unknownOrder": "No se sabe cómo se suceden las unidades: esta está marcada como cualquiera/desconocida."
++        "unknownOrder": "No se sabe cómo se suceden las unidades: esta está marcada como cualquiera/desconocida.",
++        "haptic": "Esta unidad tiene átomos a los que un metal está unido en conjunto. No se puede escribir por completo.",
++        "monomers": "La cadena que sigue a esta unidad tiene monómeros de la biblioteca. No se puede escribir por completo.",
++        "wedges": "Dos estereocentros coincidirían en un mismo enlace entre las unidades, y un enlace solo tiene una cuña. Ponga la cuña de uno de ellos en otro de sus enlaces.",
++        "tooLarge": "Serían más átomos de los que se pueden dibujar. Elija menos unidades."
 +      }
 +    },
      "labelEditDialog": {
        "dialogTitle": "Editar etiqueta"
      },
-@@ -387,6 +411,13 @@
+@@ -387,6 +415,13 @@
            "title": "Etiqueta del polímero",
            "invalidMessage": "El subíndice SRU no debe estar vacío ni contener comillas dobles"
          },
@@ -5304,7 +5833,7 @@ index 2f7fdff2ff..2bd08fe11b 100644
      "editSelectedAtomsEllipsis": "编辑选中的原子…",
      "editSelectedBondsEllipsis": "编辑选中的键…",
 diff --git a/packages/ketcher-react/src/locales/zh-CN/dialogs.json b/packages/ketcher-react/src/locales/zh-CN/dialogs.json
-index 9162455cbc..62a52effd4 100644
+index 9162455cbc..06f044685e 100644
 --- a/packages/ketcher-react/src/locales/zh-CN/dialogs.json
 +++ b/packages/ketcher-react/src/locales/zh-CN/dialogs.json
 @@ -51,7 +51,13 @@
@@ -5337,7 +5866,7 @@ index 9162455cbc..62a52effd4 100644
        "dialogTitle": "计算值",
        "chemicalFormula": "化学式",
        "molecularWeight": "分子量",
-@@ -220,6 +234,16 @@
+@@ -220,6 +234,20 @@
        "dialogTitle": "S-基团属性",
        "typeLabel": "类型"
      },
@@ -5348,13 +5877,17 @@ index 9162455cbc..62a52effd4 100644
 +        "noUnit": "这些括号没有包围重复单元。",
 +        "ring": "该单元的两端在括号外彼此相连。",
 +        "differentBonds": "括号所在的两个键必须为相同类型。",
-+        "unknownOrder": "单元的连接顺序未知：该单元标记为任意/未知。"
++        "unknownOrder": "单元的连接顺序未知：该单元标记为任意/未知。",
++        "haptic": "该单元含有与金属整体成键的原子，无法展开。",
++        "monomers": "该单元之后的链含有库中的单体，无法展开。",
++        "wedges": "两个立体中心会落在单元之间的同一个键上，而一个键只能有一个楔形。请将其中一个的楔形放到它的另一个键上。",
++        "tooLarge": "原子数将超出可绘制的范围。请选择更少的单元。"
 +      }
 +    },
      "labelEditDialog": {
        "dialogTitle": "标签编辑"
      },
-@@ -387,6 +411,13 @@
+@@ -387,6 +415,13 @@
            "title": "聚合物标签",
            "invalidMessage": "SRU 下标不能为空且不能包含双引号"
          },
@@ -5405,7 +5938,7 @@ index 023e3b2cce..2a0e43efc8 100644
    // plus
    | 'reaction-plus'
 diff --git a/packages/ketcher-react/src/script/editor/Editor.ts b/packages/ketcher-react/src/script/editor/Editor.ts
-index 08e647a058..d9b6ca4696 100644
+index 08e647a058..83f98b8370 100644
 --- a/packages/ketcher-react/src/script/editor/Editor.ts
 +++ b/packages/ketcher-react/src/script/editor/Editor.ts
 @@ -126,6 +126,7 @@ import type {
@@ -5420,8 +5953,8 @@ index 08e647a058..d9b6ca4696 100644
  
  class Editor implements KetcherEditor {
    ketcherId: string;
-+  // To be put on other atoms by a key
-+  lastTypedLabel?: TypedLabel;
++  // The label an atom was given last, to be put on others by a key
++  lastLabel?: TypedLabel;
    #origin?: Action | null;
    render: Render;
    private readonly getMonomerCreationWizardZoom =
@@ -5831,7 +6364,7 @@ index 168daaecca..68501b4dfa 100644
          closestItem,
          this.render.paper.canvas,
 diff --git a/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowAdd.ts b/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowAdd.ts
-index 224bc0ff0b..fdb36746ae 100644
+index 224bc0ff0b..67228b9ef1 100644
 --- a/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowAdd.ts
 +++ b/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowAdd.ts
 @@ -1,4 +1,5 @@
@@ -5840,7 +6373,13 @@ index 224bc0ff0b..fdb36746ae 100644
    type RxnArrowMode,
    type Action,
    Vec2,
-@@ -11,6 +12,7 @@ import {
+@@ -6,11 +7,13 @@ import {
+   fromArrowAddition,
+   fromArrowDeletion,
+   fromArrowResizing,
++  getNeighborSpot,
+   RxnArrowDelete,
+   assert,
  } from 'ketcher-core';
  import type { Editor } from '../../Editor';
  import type { ArrowAddTool } from './arrow.types';
@@ -5848,7 +6387,7 @@ index 224bc0ff0b..fdb36746ae 100644
  
  interface BaseDragContext {
    p0: Vec2;
-@@ -29,23 +31,29 @@ interface DragContextInProgress extends BaseDragContext {
+@@ -29,39 +32,51 @@ interface DragContextInProgress extends BaseDragContext {
  
  type ReactionArrowDragContext = InitialDragContext | DragContextInProgress;
  
@@ -5885,7 +6424,39 @@ index 224bc0ff0b..fdb36746ae 100644
    }
  
    private getArrowWithMinimalLengthEnd(start: Vec2, end: Vec2 | null): Vec2 {
-@@ -83,12 +91,14 @@ export class ReactionArrowAddTool implements ArrowAddTool {
+     if (!end) {
+       return new Vec2(start.x + ReactionArrowAddTool.DEFAULT_LENGTH, start.y);
+     }
+-    const length = Vec2.dist(start, end);
+-    return length < ReactionArrowAddTool.MIN_LENGTH
+-      ? new Vec2(
+-          Vec2.findSecondPoint(
+-            start,
+-            ReactionArrowAddTool.DEFAULT_LENGTH,
+-            Vec2.oxAngleForVector(start, end),
+-          ),
+-        )
+-      : end;
++    if (Vec2.dist(start, end) >= ReactionArrowAddTool.MIN_LENGTH) {
++      return end;
++    }
++    const neighborSpot = RxnArrow.isElliptical({ mode: this.mode })
++      ? getNeighborSpot(this.reStruct.molecule, start, end)
++      : null;
++    return (
++      neighborSpot ??
++      new Vec2(
++        Vec2.findSecondPoint(
++          start,
++          ReactionArrowAddTool.DEFAULT_LENGTH,
++          Vec2.oxAngleForVector(start, end),
++        ),
++      )
++    );
+   }
+ 
+   private addNewArrowWithDragging(
+@@ -83,12 +98,14 @@ export class ReactionArrowAddTool implements ArrowAddTool {
  
    private addNewArrowWithClicking(event) {
      const ci = this.editor.findItem(event, ['rxnArrows']);
@@ -5901,7 +6472,7 @@ index 224bc0ff0b..fdb36746ae 100644
      const pos = [p0, this.getArrowWithMinimalLengthEnd(p0, null)];
      this.editor.update(fromArrowAddition(this.reStruct, pos, this.mode));
    }
-@@ -100,8 +110,9 @@ export class ReactionArrowAddTool implements ArrowAddTool {
+@@ -100,8 +117,9 @@ export class ReactionArrowAddTool implements ArrowAddTool {
    }
  
    mousedown(event: MouseEvent) {
@@ -5912,7 +6483,7 @@ index 224bc0ff0b..fdb36746ae 100644
        action: null,
        itemId: null,
      };
-@@ -109,7 +120,9 @@ export class ReactionArrowAddTool implements ArrowAddTool {
+@@ -109,7 +127,9 @@ export class ReactionArrowAddTool implements ArrowAddTool {
  
    mousemove(event: MouseEvent) {
      if (!this.dragCtx) return;
@@ -5923,7 +6494,7 @@ index 224bc0ff0b..fdb36746ae 100644
      const diff = current.sub(this.dragCtx.p0);
      if (this.dragCtx.action) {
        this.dragCtx.action.perform(this.reStruct);
-@@ -140,7 +153,7 @@ export class ReactionArrowAddTool implements ArrowAddTool {
+@@ -140,7 +160,7 @@ export class ReactionArrowAddTool implements ArrowAddTool {
      const dragCtx = this.dragCtx;
      assert(dragCtx?.action != null);
      this.updateResizingState(dragCtx.itemId, true);
@@ -5932,7 +6503,7 @@ index 224bc0ff0b..fdb36746ae 100644
      dragCtx.action = fromArrowResizing(
        this.reStruct,
        dragCtx.itemId,
-@@ -154,6 +167,7 @@ export class ReactionArrowAddTool implements ArrowAddTool {
+@@ -154,6 +174,7 @@ export class ReactionArrowAddTool implements ArrowAddTool {
  
    mouseup(event: MouseEvent) {
      if (!this.dragCtx) return;
@@ -5941,7 +6512,7 @@ index 224bc0ff0b..fdb36746ae 100644
        this.dragCtx = this.addNewArrowWithDragging(this.dragCtx);
        this.editor.update(this.dragCtx.action);
 diff --git a/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowMoveTool.ts b/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowMoveTool.ts
-index 0236d71e86..b4482899be 100644
+index 0236d71e86..f4be5cb9a4 100644
 --- a/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowMoveTool.ts
 +++ b/packages/ketcher-react/src/script/editor/tool/arrow/reactionArrowMoveTool.ts
 @@ -8,6 +8,8 @@ import {
@@ -5953,7 +6524,7 @@ index 0236d71e86..b4482899be 100644
  } from 'ketcher-core';
  import { ArrowTool } from './arrowTool';
  
-@@ -28,6 +30,15 @@ export class ReactionArrowMoveTool
+@@ -28,6 +30,25 @@ export class ReactionArrowMoveTool
      reArrow.isResizing = isResizing;
    }
  
@@ -5966,16 +6537,26 @@ index 0236d71e86..b4482899be 100644
 +    );
 +  }
 +
++  /** The place for an end, unless the other end is there already. */
++  private findFreeSpot(closestItem: ReactionArrowClosestItem, position: Vec2) {
++    const spot = this.findSpot(position);
++    const arrow = this.reStruct.molecule.rxnArrows.get(closestItem.id);
++    const isTaken = arrow?.pos.some(
++      (end) => spot && Vec2.dist(end, spot) < 1e-3,
++    );
++    return isTaken ? null : spot;
++  }
++
    mousedown(event: PointerEvent, closestItem: ReactionArrowClosestItem) {
      return {
        originalPosition: CoordinateTransformation.pageToModel(
-@@ -48,12 +59,15 @@ export class ReactionArrowMoveTool
+@@ -48,12 +69,15 @@ export class ReactionArrowMoveTool
      const offset = this.getOffset(event, originalPosition);
      if (closestItem.ref) {
        this.updateResizingState(closestItem, true);
 -      const isSnappingEnabled = !event.ctrlKey;
 +      const spot = this.isEndOfCurvedArrow(closestItem)
-+        ? this.findSpot(current)
++        ? this.findFreeSpot(closestItem, current)
 +        : null;
 +      const isSnappingEnabled = !event.ctrlKey && !spot;
        return fromArrowResizing(
@@ -5987,7 +6568,7 @@ index 0236d71e86..b4482899be 100644
          closestItem.ref,
          isSnappingEnabled,
        );
-@@ -72,6 +86,7 @@ export class ReactionArrowMoveTool
+@@ -72,6 +96,7 @@ export class ReactionArrowMoveTool
    ) {
      if (dragContext.action) {
        this.updateResizingState(dragContext.closestItem, false);
@@ -5996,18 +6577,39 @@ index 0236d71e86..b4482899be 100644
      return dragContext.action;
    }
 diff --git a/packages/ketcher-react/src/script/editor/tool/atom.ts b/packages/ketcher-react/src/script/editor/tool/atom.ts
-index 6de8c24955..3d4597e075 100644
+index 6de8c24955..f3422bd263 100644
 --- a/packages/ketcher-react/src/script/editor/tool/atom.ts
 +++ b/packages/ketcher-react/src/script/editor/tool/atom.ts
 @@ -38,6 +38,7 @@ import type { Tool } from './Tool';
  import type { AtomToolDragContext } from './atom.types';
  import { deleteFunctionalGroups } from './helper/deleteFunctionalGroups';
  import { getGroupIdsFromItemArrays } from './helper/getGroupIdsFromItems';
-+import { getTypedLabelAction } from './helper/typedLabel';
++import { getTypedLabelAction, rememberLabel } from './helper/typedLabel';
  import { dispatchMonomerOrGroupDialog } from './monomerDialog.helpers';
  
  class AtomTool implements Tool {
-@@ -377,9 +378,13 @@ export function atomLongtapEvent(tool, render) {
+@@ -94,6 +95,7 @@ class AtomTool implements Tool {
+         action.mergeWith(
+           fromAtomsAttributes(struct, updatedAtoms, atomProps, true),
+         );
++        rememberLabel(editor, atomProps);
+         editor.update(action);
+         editor.selection(null);
+         this.editor.hoverIcon.hide();
+@@ -350,7 +352,11 @@ class AtomTool implements Tool {
+ 
+     delete this.dragCtx;
+ 
+-    editor.update(dragCtx.action ? action.mergeWith(dragCtx.action) : action);
++    const result = dragCtx.action ? action.mergeWith(dragCtx.action) : action;
++    if (result.operations.length > 0) {
++      rememberLabel(editor, atomProps);
++    }
++    editor.update(result);
+   }
+ }
+ 
+@@ -377,9 +383,13 @@ export function atomLongtapEvent(tool, render) {
      const res = editor.event.quickEdit.dispatch(atom);
      void Promise.resolve(res)
        .then((newatom) => {
@@ -6252,10 +6854,10 @@ index 0000000000..18f9f7551f
 +}
 diff --git a/packages/ketcher-react/src/script/editor/tool/helper/typedLabel.ts b/packages/ketcher-react/src/script/editor/tool/helper/typedLabel.ts
 new file mode 100644
-index 0000000000..c68e13e65a
+index 0000000000..5369c959a0
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/editor/tool/helper/typedLabel.ts
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,69 @@
 +import {
 +  Action,
 +  type AtomAttributes,
@@ -6270,8 +6872,21 @@ index 0000000000..c68e13e65a
 +import { createInternalTemplate, getAngleFromEvent } from '../template.helpers';
 +import { deleteFunctionalGroups } from './deleteFunctionalGroups';
 +
-+/** What was typed: an element with its charge, or a group such as Boc. */
++/** An element with its charge, or a group such as Boc. */
 +export type TypedLabel = AtomAttributes | { group: Struct };
++
++/** Keeps the label that a key or a tool has just given, to be repeated. */
++export function rememberLabel(
++  editor: Editor,
++  atomProps: Partial<AtomAttributes>,
++) {
++  editor.lastLabel = {
++    charge: null,
++    isotope: null,
++    radical: 0,
++    ...atomProps,
++  } as TypedLabel;
++}
 +
 +type Target =
 +  { atomId: number; contractedGroupId?: number } | { position: Vec2 };
@@ -6282,7 +6897,7 @@ index 0000000000..c68e13e65a
 +  typed: TypedLabel,
 +  target: Target,
 +): Action {
-+  editor.lastTypedLabel = typed;
++  editor.lastLabel = typed;
 +  const restruct = editor.render.ctab;
 +  const template =
 +    'group' in typed
@@ -6328,7 +6943,7 @@ index be320f24af..af517c3122 100644
    // than `unknown[]`, but toolsMap only ever calls these with the correct args.
    atom: AtomTool as unknown as ToolConstructorInterface,
 diff --git a/packages/ketcher-react/src/script/editor/tool/select/select.ts b/packages/ketcher-react/src/script/editor/tool/select/select.ts
-index 8f82a0ab1e..d3b2eff4cb 100644
+index 8f82a0ab1e..51fd92263a 100644
 --- a/packages/ketcher-react/src/script/editor/tool/select/select.ts
 +++ b/packages/ketcher-react/src/script/editor/tool/select/select.ts
 @@ -40,6 +40,8 @@ import LassoHelper from '../helper/lasso';
@@ -6487,7 +7102,15 @@ index 8f82a0ab1e..d3b2eff4cb 100644
      if (clickedAttachmentGroupId === null) {
        return;
      }
-@@ -675,6 +748,9 @@ class SelectTool implements Tool {
+@@ -672,9 +745,17 @@ class SelectTool implements Tool {
+     return true;
+   }
+ 
++  cancel() {
++    this.bracketDrag?.cancel();
++    this.bracketDrag = null;
++  }
++
    mouseleave() {
      if (this.dragCtx?.stopTapping) this.dragCtx.stopTapping();
  
@@ -7251,7 +7874,7 @@ index 6930d0f2cd..a24671513b 100644
          tool: 'template',
          opts: { struct },
 diff --git a/packages/ketcher-react/src/script/ui/action/tools.ts b/packages/ketcher-react/src/script/ui/action/tools.ts
-index 5ea33102d9..9e48ceb5a2 100644
+index 5ea33102d9..9ecd6e4bad 100644
 --- a/packages/ketcher-react/src/script/ui/action/tools.ts
 +++ b/packages/ketcher-react/src/script/ui/action/tools.ts
 @@ -124,6 +124,10 @@ const toolActions: Record<string, ToolActionEntry> = {
@@ -7265,7 +7888,7 @@ index 5ea33102d9..9e48ceb5a2 100644
    sgroup: {
      shortcut: 'Mod+g',
      title: 'toolbar:tools.sgroup',
-@@ -131,6 +135,18 @@ const toolActions: Record<string, ToolActionEntry> = {
+@@ -131,6 +135,20 @@ const toolActions: Record<string, ToolActionEntry> = {
      disabled: (editor) => editor.isMonomerCreationWizardActive,
      hidden: (options) => isHidden(options, 'sgroup'),
    },
@@ -7273,13 +7896,15 @@ index 5ea33102d9..9e48ceb5a2 100644
 +    title: 'toolbar:tools.sgroupParentheses',
 +    action: { tool: 'sgroup', opts: 'parenthetic' },
 +    disabled: (editor) => editor.isMonomerCreationWizardActive,
-+    hidden: (options) => isHidden(options, 'sgroup-parenthetic'),
++    hidden: (options) =>
++      isHidden(options, 'sgroup') || isHidden(options, 'sgroup-parenthetic'),
 +  },
 +  'sgroup-curly': {
 +    title: 'toolbar:tools.sgroupCurly',
 +    action: { tool: 'sgroup', opts: 'curly' },
 +    disabled: (editor) => editor.isMonomerCreationWizardActive,
-+    hidden: (options) => isHidden(options, 'sgroup-curly'),
++    hidden: (options) =>
++      isHidden(options, 'sgroup') || isHidden(options, 'sgroup-curly'),
 +  },
    arrows: {
      disabled: (editor) => editor.isMonomerCreationWizardActive,
@@ -7390,7 +8015,7 @@ index 2831fe0258..7865ce647a 100644
          return (
            <Field
 diff --git a/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.test.ts b/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.test.ts
-index 08a5c20139..b39564945e 100644
+index 08a5c20139..946313d5e5 100644
 --- a/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.test.ts
 +++ b/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.test.ts
 @@ -1,4 +1,5 @@
@@ -7400,7 +8025,7 @@ index 08a5c20139..b39564945e 100644
  
  describe('serialize', () => {
    it('should serialize a simple label', () => {
-@@ -151,3 +152,40 @@ describe('deserialize', () => {
+@@ -151,3 +152,42 @@ describe('deserialize', () => {
      });
    });
  });
@@ -7429,6 +8054,8 @@ index 08a5c20139..b39564945e 100644
 +    ['ph', 'group Ph'],
 +    ['boc', 'group Boc'],
 +    ['CN', 'group CN'],
++    ['cn', 'group CN'],
++    ['Cn', 'Cn'],
 +    ['CO2H', 'group CO2H'],
 +    ['Zz', null],
 +    ['', null],
@@ -7442,10 +8069,10 @@ index 08a5c20139..b39564945e 100644
 +  });
 +});
 diff --git a/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.tsx b/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.tsx
-index 8b7557805a..92dd98c14f 100644
+index 8b7557805a..ee703937fa 100644
 --- a/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.tsx
 +++ b/packages/ketcher-react/src/script/ui/dialog/toolbox/labeledit.tsx
-@@ -17,9 +17,11 @@
+@@ -17,11 +17,14 @@
  import Form, { Field } from '../../component/form/form/form';
  
  import { Dialog } from 'components';
@@ -7457,8 +8084,11 @@ index 8b7557805a..92dd98c14f 100644
 +import { createSelector } from 'reselect';
  import { useTranslation } from 'react-i18next';
  import { labelEdit as labelEditSchema } from '../../data/schema/struct-schema';
++import type Editor from 'src/script/editor';
  import styles from './labelEdit.module.less';
-@@ -41,6 +43,9 @@ interface LabelEditFormState {
+ 
+ interface AtomLabelData {
+@@ -41,6 +44,9 @@ interface LabelEditFormState {
  
  interface LabelEditProps extends AtomLabelData {
    letter?: string;
@@ -7468,7 +8098,7 @@ index 8b7557805a..92dd98c14f 100644
    formState: LabelEditFormState;
    onCancel: () => void;
    onOk: (result: unknown) => void;
-@@ -61,8 +66,6 @@ export function serialize(lc: AtomLabelData): string {
+@@ -61,8 +67,6 @@ export function serialize(lc: AtomLabelData): string {
  const LABEL_REGEX = /^(\d+)?([a-z*]{1,3})(\.|:|\^\^)?(\d+[-+]|[-+])?$/i;
  const VALID_GENERIC_LABELS = new Set(['A', 'Q', 'X', 'M']);
  
@@ -7477,7 +8107,7 @@ index 8b7557805a..92dd98c14f 100644
  function parseCharge(chargeStr: string): number {
    let charge = Number.parseInt(chargeStr, 10);
    if (Number.isNaN(charge)) {
-@@ -92,11 +95,65 @@ export function deserialize(value: string): AtomLabelData | null {
+@@ -92,11 +96,70 @@ export function deserialize(value: string): AtomLabelData | null {
      : null;
  }
  
@@ -7520,10 +8150,15 @@ index 8b7557805a..92dd98c14f 100644
 +  if (atom) {
 +    return atom;
 +  }
++  // Copernicium is not a cyano group.
++  const element = deserialize(text);
++  if (element && serialize(element) === text) {
++    return element;
++  }
 +  const similar = findGroup(
 +    (name) => name.toLowerCase() === text.toLowerCase(),
 +  );
-+  return similar ? { group: similar } : deserialize(text);
++  return similar ? { group: similar } : element;
 +}
 +
 +function LabelEdit({ groups, ...props }: Readonly<LabelEditProps>) {
@@ -7544,7 +8179,7 @@ index 8b7557805a..92dd98c14f 100644
  
    return (
      <Dialog
-@@ -104,32 +161,46 @@ function LabelEdit(props: Readonly<LabelEditProps>) {
+@@ -104,32 +167,53 @@ function LabelEdit(props: Readonly<LabelEditProps>) {
        valid={() => valid}
        withDivider={true}
        needMargin={false}
@@ -7597,10 +8232,17 @@ index 8b7557805a..92dd98c14f 100644
 +interface LabelEditStore {
 +  modal: { form: LabelEditFormState };
 +  functionalGroups: { lib: SdfItem[] };
++  editor: Pick<Editor, 'isMonomerCreationWizardActive'>;
 +}
 +
++const NO_GROUPS: SdfItem[] = [];
++
 +const selectGroups = createSelector(
-+  (store: LabelEditStore) => store.functionalGroups.lib,
++  // A monomer is made of atoms only.
++  (store: LabelEditStore) =>
++    store.editor.isMonomerCreationWizardActive
++      ? NO_GROUPS
++      : store.functionalGroups.lib,
 +  (lib) => lib.map(({ struct }) => struct),
 +);
 +
@@ -7834,19 +8476,21 @@ index 0000000000..10a412edf8
 +  return candidates[0]?.id ?? null;
 +}
 diff --git a/packages/ketcher-react/src/script/ui/state/handleHotkeysOverItem.ts b/packages/ketcher-react/src/script/ui/state/handleHotkeysOverItem.ts
-index 2606f9c795..aca793ee43 100644
+index 2606f9c795..f24d00bf4e 100644
 --- a/packages/ketcher-react/src/script/ui/state/handleHotkeysOverItem.ts
 +++ b/packages/ketcher-react/src/script/ui/state/handleHotkeysOverItem.ts
-@@ -5,6 +5,8 @@ import {
+@@ -5,7 +5,10 @@ import {
    fromBondAddition,
    fromBondsAttributes,
    fromFragmentDeletion,
 +  fromTemplateOnAtom,
 +  fromTwoMethylsAddition,
    FunctionalGroup,
++  MonomerMicromolecule,
    Atom,
    Action,
-@@ -29,6 +31,16 @@ import {
+   KetcherLogger,
+@@ -29,6 +32,17 @@ import {
  import SGroupTool from '../../editor/tool/sgroup';
  import { deleteFunctionalGroups } from '../../editor/tool/helper/deleteFunctionalGroups';
  import TemplateTool from '../../editor/tool/template';
@@ -7858,12 +8502,42 @@ index 2606f9c795..aca793ee43 100644
 +import type { TemplateToolInput } from '../../editor/tool/template.types';
 +import {
 +  getTypedLabelAction,
++  rememberLabel,
 +  type TypedLabel,
 +} from '../../editor/tool/helper/typedLabel';
  import { dispatchMonomerOrGroupDialog } from '../../editor/tool/monomerDialog.helpers';
  import { runDeleteWithAttachmentGroupSplitConfirm } from '../../editor/utils/attachmentGroupSplit';
  
-@@ -281,6 +293,7 @@ function getToolHandler(itemType: string, toolName = '') {
+@@ -54,7 +68,16 @@ type HandleHotkeyOverItemProps = {
+   dispatch: Dispatch;
+ };
+ 
++/** Takes back the ring that the template tool shows where it would go. */
++function hideTemplatePreview(editor: Editor) {
++  const activeTool = editor.tool();
++  if (activeTool instanceof TemplateTool) {
++    activeTool.templatePreview?.hideConnectedPreview();
++  }
++}
++
+ export function handleHotkeyOverItem(props: HandleHotkeyOverItemProps) {
++  hideTemplatePreview(props.editor);
+   if (props.newAction.tool === 'eraser') {
+     handleEraser(props);
+   } else if (props.newAction.dialog) {
+@@ -96,11 +119,6 @@ function handleEraser({
+ }: HandleHotkeyOverItemProps) {
+   const item = mapItemsToArrays(hoveredItem);
+   const itemType = Object.keys(hoveredItem)[0];
+-  const activeTool = editor.tool();
+-
+-  if (activeTool instanceof TemplateTool) {
+-    activeTool.templatePreview?.hideConnectedPreview();
+-  }
+ 
+   if ([STRUCT_TYPE.atoms, STRUCT_TYPE.bonds].includes(itemType)) {
+     void (async () => {
+@@ -281,6 +299,7 @@ function getToolHandler(itemType: string, toolName = '') {
      atoms: {
        atom: (props: HandlersProps) => handleAtomTool(props),
        bond: (props: HandlersProps) => handleBondTool(props),
@@ -7871,7 +8545,7 @@ index 2606f9c795..aca793ee43 100644
        charge: (props: HandlersProps) => handleChargeTool(props),
        rgroupatom: (props: HandlersProps) => handleRGroupAtomTool(props),
        sgroup: ({ editor, hoveredItemId }: HandlersProps) => {
-@@ -291,6 +304,7 @@ function getToolHandler(itemType: string, toolName = '') {
+@@ -291,6 +310,7 @@ function getToolHandler(itemType: string, toolName = '') {
      },
      bonds: {
        bond: (props: HandlersProps) => handleBondTypeChangeTool(props),
@@ -7879,7 +8553,23 @@ index 2606f9c795..aca793ee43 100644
      },
      sgroups: {
        atom: (props: HandlersProps) => handleSgroupsTool(props),
-@@ -353,6 +367,96 @@ function handleBondTool({ hoveredItemId, newAction, editor }: HandlersProps) {
+@@ -311,6 +331,7 @@ function handleAtomTool({ hoveredItemId, newAction, editor }: HandlersProps) {
+     atomProps,
+     true,
+   );
++  rememberLabel(editor, atomProps);
+   editor.update(updatedAtoms);
+ }
+ 
+@@ -340,6 +361,7 @@ function handleSgroupsTool({
+       true,
+     ),
+   );
++  rememberLabel(editor, atomProps);
+   editor.update(action);
+ }
+ 
+@@ -353,6 +375,105 @@ function handleBondTool({ hoveredItemId, newAction, editor }: HandlersProps) {
    editor.update(newBond);
  }
  
@@ -7921,6 +8611,7 @@ index 2606f9c795..aca793ee43 100644
 +  )?.[0];
 +  if (hoveredItemId === undefined) return;
 +
++  hideTemplatePreview(editor);
 +  const props = { hoveredItemId, newAction: {}, editor, dispatch };
 +  if (await isChangingFunctionalGroup(props, 'atoms')) {
 +    editor.update(fromTwoMethylsAddition(editor.render.ctab, hoveredItemId));
@@ -7928,8 +8619,8 @@ index 2606f9c795..aca793ee43 100644
 +}
 +
 +/**
-+ * Type what an atom, or a contracted group, is. Or put there what was typed
-+ * last, if anything was.
++ * Type what an atom, or a contracted group, is. Or put there the label that was
++ * given last, by typing, by a key or by a tool, if there was one.
 + */
 +export async function handleTypedLabel({
 +  hoveredItem,
@@ -7948,6 +8639,10 @@ index 2606f9c795..aca793ee43 100644
 +    )
 +      ? struct.sgroups.get(groupId)
 +      : undefined;
++  if (group instanceof MonomerMicromolecule) {
++    dispatchMonomerOrGroupDialog(editor, [group.id]);
++    return;
++  }
 +  const targetId = group ? group.getContractedPosition(struct).atomId : atomId;
 +  const atom = struct.atoms.get(targetId);
 +  if (!atom) return;
@@ -7956,8 +8651,12 @@ index 2606f9c795..aca793ee43 100644
 +  if (!group && !(await isChangingFunctionalGroup(props, 'atoms'))) return;
 +
 +  try {
++    const { lastLabel } = editor;
++    const isForAtomsOnly = editor.isMonomerCreationWizardActive;
++    const canRepeat =
++      isRepeated && lastLabel && !(isForAtomsOnly && 'group' in lastLabel);
 +    const label =
-+      (isRepeated && editor.lastTypedLabel) ||
++      (canRepeat && lastLabel) ||
 +      (await openDialog(dispatch, 'labelEdit', {
 +        ...atom,
 +        ...(group && { letter: group.data.name }),
@@ -7976,8 +8675,52 @@ index 2606f9c795..aca793ee43 100644
  function handleBondTypeChangeTool({
    hoveredItemId,
    newAction,
+diff --git a/packages/ketcher-react/src/script/ui/state/hotkeys.test.tsx b/packages/ketcher-react/src/script/ui/state/hotkeys.test.tsx
+index 463e55c0a7..ee91a59a34 100644
+--- a/packages/ketcher-react/src/script/ui/state/hotkeys.test.tsx
++++ b/packages/ketcher-react/src/script/ui/state/hotkeys.test.tsx
+@@ -115,6 +115,39 @@ describe('Hot keys', () => {
+     expect(screen.getByTestId('select-lasso').className).toContain('selected');
+   });
+ 
++  it.each(['Enter', 'NumpadEnter'])(
++    'repeats the label that a key gave with Shift+%s',
++    async (code) => {
++      const { editor, store } = renderWithMockStore(<LeftToolbarContainer />);
++      try {
++        const struct = editor.struct();
++        const update = vi.fn();
++        const atoms = new Map(
++          [...struct.atoms].map(([id, a]) => [id, { a, hover: id === 0 }]),
++        );
++        Object.assign(editor, { update });
++        Object.assign(editor.render.ctab, {
++          atoms,
++          getBondEndpoint: () => undefined,
++          markAtom: vi.fn(),
++          markBond: vi.fn(),
++        });
++
++        fireEvent.keyDown(document, { code: 'KeyN', key: 'n' });
++        await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
++        atoms.forEach((atom, id) => (atom.hover = id === 1));
++        fireEvent.keyDown(document, { code, key: 'Enter', shiftKey: true });
++        await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
++
++        const labels = [...struct.atoms.values()].map(({ label }) => label);
++        expect(labels).toEqual(['N', 'N']);
++        expect(store.getState().modal).toBeNull();
++      } finally {
++        store.dispatch(removeKeydownListener(document));
++      }
++    },
++  );
++
+   // Regression test for https://github.com/epam/ketcher/issues/3152:
+   // '0' (Any Bond) was missing from the shortcutKeys list used to tell a
+   // repeated shortcut press apart from the start of an abbreviation search,
 diff --git a/packages/ketcher-react/src/script/ui/state/hotkeys.ts b/packages/ketcher-react/src/script/ui/state/hotkeys.ts
-index 3df3644e12..317bb69a37 100644
+index 3df3644e12..3125231237 100644
 --- a/packages/ketcher-react/src/script/ui/state/hotkeys.ts
 +++ b/packages/ketcher-react/src/script/ui/state/hotkeys.ts
 @@ -51,8 +51,18 @@ import {
@@ -8013,11 +8756,25 @@ index 3df3644e12..317bb69a37 100644
    't',
    'h',
    'n',
-@@ -326,6 +341,19 @@ function keyHandle(dispatch, getState, hotKeys, event) {
+@@ -220,6 +235,8 @@ function handleSelectTool(newAction, key: string, index: number) {
+ function getNextBondTypeAction(hoveredItem, group, render) {
+   const hoveredBondId = hoveredItem.bonds;
+   if (hoveredBondId === undefined) return null;
++  // A ring is the one chosen in the toolbar, also on a bond.
++  if (actions[group[0]]?.action?.tool === 'template') return null;
+ 
+   const bond = render.ctab.bonds.get(hoveredBondId)?.b;
+   if (!bond) return null;
+@@ -326,6 +343,24 @@ function keyHandle(dispatch, getState, hotKeys, event) {
      return;
    }
  
-+  if (key === 'Enter' && hoveredItem && !render.options.viewOnlyMode) {
++  if (
++    event.key === 'Enter' &&
++    !(event.ctrlKey || event.altKey || event.metaKey) &&
++    hoveredItem &&
++    !render.options.viewOnlyMode
++  ) {
 +    event.preventDefault();
 +    // The dialog this opens would take the same key as its OK.
 +    event.stopPropagation();
@@ -8033,7 +8790,7 @@ index 3df3644e12..317bb69a37 100644
    if (key === 'Escape' && editor.rotateController.isRotating) {
      handleRotateEscape(editor);
      return;
-@@ -352,7 +380,27 @@ function keyHandle(dispatch, getState, hotKeys, event) {
+@@ -352,7 +387,27 @@ function keyHandle(dispatch, getState, hotKeys, event) {
    }
  
    if (isArrowKey(event.key)) {
@@ -8086,6 +8843,81 @@ index 39d585f27b..2bb2395c7e 100644
    const destinationVector = Scale.canvasToModel(
      destinationVectorInCanvas,
      editor.render.options,
+diff --git a/packages/ketcher-react/src/script/ui/state/ringKeys.test.ts b/packages/ketcher-react/src/script/ui/state/ringKeys.test.ts
+new file mode 100644
+index 0000000000..505050a1dd
+--- /dev/null
++++ b/packages/ketcher-react/src/script/ui/state/ringKeys.test.ts
+@@ -0,0 +1,69 @@
++import { fireEvent } from '@testing-library/react';
++import { Bond, Struct } from 'ketcher-core';
++import type { Api } from '../../api';
++import templates from '../action/templates';
++import createStore from '../state';
++import { handleHotkeyOverItem } from './handleHotkeysOverItem';
++import { initKeydownListener, removeKeydownListener } from './hotkeys';
++import { onAction } from './shared';
++
++vi.mock('./handleHotkeysOverItem', () => ({
++  handleHotkeyOverItem: vi.fn(),
++  growTwoMethyls: vi.fn(),
++}));
++
++const { SINGLE } = Bond.PATTERN.TYPE;
++
++function createHovered(map: 'atoms' | 'bonds') {
++  const store = createStore({}, {} as Api, () => null);
++  const item = { hover: true, b: { type: SINGLE, stereo: 0 } };
++  store.dispatch(initKeydownListener(document));
++  store.dispatch({
++    type: 'INIT',
++    editor: {
++      tool: vi.fn().mockReturnValue(true),
++      historySize: () => ({ undo: [] }),
++      selection: vi.fn(),
++      struct: () => new Struct(),
++      render: {
++        ctab: { [map]: new Map([[0, item]]) },
++        options: { viewOnlyMode: false },
++      },
++      zoom: vi.fn(),
++      _tool: { mode: '' },
++      rotateController: { isRotating: false },
++    },
++  });
++  return store;
++}
++
++const getRings = () =>
++  vi.mocked(handleHotkeyOverItem).mock.calls.map(([{ newAction }]) => {
++    const { struct } = newAction.opts as { struct: Struct };
++    return [newAction.tool, struct.name];
++  });
++
++describe.each(['atoms', 'bonds'] as const)('ring keys over %s', (map) => {
++  it('give the ring of that size, and for t the one that is chosen', () => {
++    vi.mocked(handleHotkeyOverItem).mockClear();
++    const store = createHovered(map);
++    try {
++      fireEvent.keyDown(document, { code: 'Digit6', key: '6' });
++      fireEvent.keyDown(document, { code: 'KeyT', key: 't' });
++      const chosen = Object.values(templates).find(
++        ({ title }) => title === 'Cyclopropane',
++      );
++      store.dispatch(onAction(chosen?.action));
++      fireEvent.keyDown(document, { code: 'KeyT', key: 't' });
++      fireEvent.keyDown(document, { code: 'KeyT', key: 't' });
++      expect(getRings()).toEqual([
++        ['template', 'Cyclohexane'],
++        ['template', 'Benzene'],
++        ['template', 'Cyclopropane'],
++        ['template', 'Cyclopropane'],
++      ]);
++    } finally {
++      store.dispatch(removeKeydownListener(document));
++    }
++  });
++});
 diff --git a/packages/ketcher-react/src/script/ui/state/server/index.ts b/packages/ketcher-react/src/script/ui/state/server/index.ts
 index 926b485ec7..aa2d3db8fe 100644
 --- a/packages/ketcher-react/src/script/ui/state/server/index.ts
@@ -8281,10 +9113,10 @@ index c7471f6cae..71dc5b9f26 100644
    triggerEvent?: TriggerEvent;
 diff --git a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AlignMenuItem.tsx b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AlignMenuItem.tsx
 new file mode 100644
-index 0000000000..7d26df3502
+index 0000000000..f2aceeefeb
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AlignMenuItem.tsx
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,54 @@
 +import {
 +  ARRANGEMENTS,
 +  type Arrangement,
@@ -8298,15 +9130,10 @@ index 0000000000..7d26df3502
 +import { useAppContext } from 'src/hooks';
 +import type Editor from 'src/script/editor';
 +import styles from '../ContextMenu.module.less';
-+import type {
-+  MenuItemsProps,
-+  SelectionContextMenuProps,
-+} from '../contextMenu.types';
++import type { ContextMenuProps, MenuItemsProps } from '../contextMenu.types';
 +
 +/** Puts selected molecules, arrows and texts in line. */
-+function AlignMenuItem(
-+  props: Readonly<MenuItemsProps<SelectionContextMenuProps>>,
-+) {
++function AlignMenuItem(props: Readonly<MenuItemsProps<ContextMenuProps>>) {
 +  const { t } = useTranslation(['components']);
 +  const { ketcherId } = useAppContext();
 +  const editor = ketcherProvider.getKetcher(ketcherId).editor as Editor;
@@ -8344,32 +9171,106 @@ index 0000000000..7d26df3502
 +}
 +
 +export default AlignMenuItem;
+diff --git a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.test.tsx b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.test.tsx
+index 37c6ea3b10..119e44fb6f 100644
+--- a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.test.tsx
++++ b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.test.tsx
+@@ -37,6 +37,7 @@ vi.mock('../hooks/useMarkAs', () => ({
+ vi.mock('../hooks/useMakeAttachmentPointMenuItems', () => ({
+   default: () => null,
+ }));
++vi.mock('./AlignMenuItem', () => ({ default: () => null }));
+ vi.mock('./AttachmentGroupActionMenuItem', () => ({ default: () => null }));
+ vi.mock('src/script/ui/action/highlightColors/HighlightColors', () => ({
+   default: () => <button>Highlight</button>,
+diff --git a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.tsx b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.tsx
+index 3c1a5c5315..c2b8907cf9 100644
+--- a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.tsx
++++ b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/AtomMenuItems.tsx
+@@ -14,6 +14,7 @@ import type {
+ import { updateSelectedAtoms } from 'src/script/ui/state/modal/atoms';
+ import { useAppContext } from 'src/hooks';
+ import type Editor from 'src/script/editor';
++import AlignMenuItem from './AlignMenuItem';
+ import ButtonGroup from '../../../../../../components/ToggleButtonGroup/ToggleButtonGroup';
+ import {
+   type AtomAttributeName,
+@@ -322,6 +323,7 @@ const AtomMenuItems: FC<MenuItemsProps<AtomContextMenuProps>> = (props) => {
+           );
+         })}
+       </Submenu>
++      <AlignMenuItem {...props} />
+       <HighlightMenu
+         onHighlight={highlightAtomWithColor}
+         disabled={disabledForMonomerCreation}
 diff --git a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/BondMenuItems.tsx b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/BondMenuItems.tsx
-index 37215c41c9..aa3ae46295 100644
+index 37215c41c9..bd67a8702e 100644
 --- a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/BondMenuItems.tsx
 +++ b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/BondMenuItems.tsx
-@@ -5,6 +5,7 @@ import type Editor from 'src/script/editor';
+@@ -5,6 +5,8 @@ import type Editor from 'src/script/editor';
  import tools from '../../../../action/tools';
  import styles from '../ContextMenu.module.less';
  import MenuSeparator from '../MenuSeparator';
 +import TurnMoleculeMenuItem from './TurnMoleculeMenuItem';
++import AlignMenuItem from './AlignMenuItem';
  import useBondEdit from '../hooks/useBondEdit';
  import useBondSGroupAttach from '../hooks/useBondSGroupAttach';
  import useBondSGroupEdit from '../hooks/useBondSGroupEdit';
-@@ -171,6 +172,7 @@ const BondMenuItems: FC<MenuItemsProps<BondsContextMenuProps>> = (props) => {
+@@ -171,6 +173,8 @@ const BondMenuItems: FC<MenuItemsProps<BondsContextMenuProps>> = (props) => {
        >
          {t('components:contextMenu.attachSGroupEllipsis')}
        </Item>
 +      <TurnMoleculeMenuItem {...props} />
++      <AlignMenuItem {...props} />
        <HighlightMenu
          onHighlight={highlightBondWithColor}
          disabled={disabledForMonomerCreation}
+diff --git a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/FunctionalGroupMenuItems.tsx b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/FunctionalGroupMenuItems.tsx
+index 75c69d8c6f..b959d7634d 100644
+--- a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/FunctionalGroupMenuItems.tsx
++++ b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/FunctionalGroupMenuItems.tsx
+@@ -1,6 +1,7 @@
+ import type { FC } from 'react';
+ import { Item } from 'react-contexify';
+ import { useTranslation } from 'react-i18next';
++import AlignMenuItem from './AlignMenuItem';
+ import useFunctionalGroupEoc from '../hooks/useFunctionalGroupEoc';
+ import useFunctionalGroupRemove from '../hooks/useFunctionalGroupRemove';
+ import type {
+@@ -41,6 +42,7 @@ const FunctionalGroupMenuItems: FC<
+       >
+         {t('dialogs:toolbox.removeFG.removeAbbreviation')}
+       </Item>
++      <AlignMenuItem {...props} />
+     </>
+   );
+ };
+diff --git a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/MacromoleculeMenuItems.tsx b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/MacromoleculeMenuItems.tsx
+index eef9ea2c26..80096a9820 100644
+--- a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/MacromoleculeMenuItems.tsx
++++ b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/MacromoleculeMenuItems.tsx
+@@ -4,6 +4,7 @@ import type {
+ } from '../contextMenu.types';
+ import { Item } from 'react-contexify';
+ import { useTranslation } from 'react-i18next';
++import AlignMenuItem from './AlignMenuItem';
+ import MenuSeparator from '../MenuSeparator';
+ import useMonomerExpansionHandlers, {
+   canExpandMonomer,
+@@ -222,6 +223,7 @@ const MacromoleculeMenuItems = (
+         })}
+       </Item>
+ 
++      <AlignMenuItem {...props} />
+       <MenuSeparator />
+ 
+       {/* Group 4: Delete */}
 diff --git a/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/RepeatingUnitMenuItems.tsx b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/RepeatingUnitMenuItems.tsx
 new file mode 100644
-index 0000000000..746bb7e4b3
+index 0000000000..6a443b8287
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/ui/views/components/ContextMenu/menuItems/RepeatingUnitMenuItems.tsx
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,89 @@
 +import {
 +  fromUnitWriteOut,
 +  getUnitProblem,
@@ -8403,31 +9304,39 @@ index 0000000000..746bb7e4b3
 +  }
 +  const editor = ketcherProvider.getKetcher(ketcherId).editor as Editor;
 +
-+  const writeOut = async () => {
-+    const struct = editor.struct();
-+    const problem = getUnitProblem(struct, sgroupId);
++  /** Says why not so many can be written out, if there is a reason. */
++  const hasProblem = (count?: number) => {
++    const problem = getUnitProblem(editor.struct(), sgroupId, count);
 +    if (problem) {
 +      editor.errorHandler?.(
 +        t(`dialogs:toolbox.writeOutUnits.problems.${problem}`),
 +      );
-+      return;
 +    }
++    return problem !== null;
++  };
++
++  const writeOut = async () => {
++    if (hasProblem()) return;
 +
 +    // The n that is drawn, if it is a number
-+    const drawnCount = Number(struct.sgroups.get(sgroupId)?.data.subscript);
++    const drawnCount = Number(
++      editor.struct().sgroups.get(sgroupId)?.data.subscript,
++    );
 +    const isCount =
 +      Number.isInteger(drawnCount) &&
 +      drawnCount >= 1 &&
 +      drawnCount <= MAX_WRITTEN_UNITS;
++    let count: number;
 +    try {
-+      const { count } = (await openDialog(dispatch, 'writeOutUnits', {
++      ({ count } = (await openDialog(dispatch, 'writeOutUnits', {
 +        count: isCount ? drawnCount : DEFAULT_COUNT,
-+      })) as { count: number };
-+      editor.selection(null);
-+      editor.update(fromUnitWriteOut(editor.render.ctab, sgroupId, count));
++      })) as { count: number });
 +    } catch {
-+      // Canceled
++      return; // Canceled
 +    }
++    if (hasProblem(count)) return;
++    editor.selection(null);
++    editor.update(fromUnitWriteOut(editor.render.ctab, sgroupId, count));
 +  };
 +
 +  return (
@@ -8820,7 +9729,7 @@ index 0000000000..e158ce262f
 +  });
 +});
 diff --git a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx
-index 2c468789ce..d5133765d7 100644
+index 2c468789ce..5d3b7fb86d 100644
 --- a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx
 +++ b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx
 @@ -14,9 +14,10 @@
@@ -8829,7 +9738,7 @@ index 2c468789ce..d5133765d7 100644
  
 -import { FormulaInput, FrozenInput } from './components';
 +import { FormulaInput, FrozenInput, PolymerValues } from './components';
-+import { getPolymerChains, type Struct } from 'ketcher-core';
++import { getPolymerChains, type PolymerChain } from 'ketcher-core';
  
 -import { type ReactElement, useEffect, useMemo } from 'react';
 +import { type ReactElement, useEffect, useMemo, useState } from 'react';
@@ -8840,145 +9749,48 @@ index 2c468789ce..d5133765d7 100644
    values: AnalyseValues | null;
    round: RoundSettings;
    loading: boolean;
-+  getStruct: () => Struct;
++  getChains: () => PolymerChain[];
  }
  
  interface AnalyseDialogCallProps {
-@@ -152,14 +154,19 @@ function renderInputComponent(
-   );
- }
- 
--function AnalyseDialog({
-+type MoleculeValuesProps = Pick<
-+  Props,
-+  'values' | 'round' | 'loading' | 'onAnalyse' | 'onChangeRound'
-+>;
-+
-+/** What Indigo calculates. */
-+function MoleculeValues({
-   values,
-   round,
+@@ -158,6 +160,7 @@ function AnalyseDialog({
    loading,
    onAnalyse,
    onChangeRound,
--  ...props
--}: Props) {
-+}: Readonly<MoleculeValuesProps>) {
++  getChains,
+   ...props
+ }: Props) {
    const { t } = useTranslation(['common', 'dialogs']);
-   useEffect(() => {
-     onAnalyse();
-@@ -173,6 +180,53 @@ function AnalyseDialog({
+@@ -172,6 +175,8 @@ function AnalyseDialog({
+       ),
      [t],
    );
- 
-+  return (
-+    <ul>
-+      {analyseItems.map((item) => (
-+        <li
-+          key={item.key}
-+          className={classes.contentWrapper}
-+          data-testid={item.name + '-wrapper'}
-+        >
-+          <div className={classes.inputWrapper}>
-+            <label>{t(`dialogs:${item.nameKey}`)}:</label>
-+            {renderInputComponent(item, values, loading, round)}
-+          </div>
-+          {item.withSelector && item.round ? (
-+            <div className={classes.selectWrapper}>
-+              <span>{t('dialogs:process.analyse.decimalPlaces')}</span>
-+              <Select
-+                options={selectOptions}
-+                value={round[item.round]}
-+                onChange={(val) => {
-+                  if (item.round) {
-+                    onChangeRound(item.round, val);
-+                  }
-+                }}
-+                className={classes.select}
-+                data-testid={item.name + '-select'}
-+              />
-+            </div>
-+          ) : null}
-+        </li>
-+      ))}
-+    </ul>
-+  );
-+}
-+
-+function AnalyseDialog({
-+  values,
-+  round,
-+  loading,
-+  onAnalyse,
-+  onChangeRound,
-+  getStruct,
-+  ...props
-+}: Props) {
-+  const { t } = useTranslation(['common', 'dialogs']);
 +  // What is drawn does not change while the dialog is open.
-+  const [polymerChains] = useState(() => getPolymerChains(getStruct()));
-+
++  const [polymerChains] = useState(getChains);
+ 
    return (
      <Dialog
-       title={t('dialogs:process.analyse.dialogTitle')}
-@@ -184,36 +238,20 @@ function AnalyseDialog({
-       buttonsNameMap={{ OK: t('common:button.close') }}
-       params={props}
-     >
--      <ul>
--        {analyseItems.map((item) => (
--          <li
--            key={item.key}
--            className={classes.contentWrapper}
--            data-testid={item.name + '-wrapper'}
--          >
--            <div className={classes.inputWrapper}>
--              <label>{t(`dialogs:${item.nameKey}`)}:</label>
--              {renderInputComponent(item, values, loading, round)}
--            </div>
--            {item.withSelector && item.round ? (
--              <div className={classes.selectWrapper}>
--                <span>{t('dialogs:process.analyse.decimalPlaces')}</span>
--                <Select
--                  options={selectOptions}
--                  value={round[item.round]}
--                  onChange={(val) => {
--                    if (item.round) {
--                      onChangeRound(item.round, val);
--                    }
--                  }}
--                  className={classes.select}
--                  data-testid={item.name + '-select'}
--                />
--              </div>
--            ) : null}
--          </li>
--        ))}
--      </ul>
-+      {polymerChains.length > 0 ? (
-+        <PolymerValues
-+          chains={polymerChains}
-+          decimalPlaces={Number(round.roundWeight)}
-+        />
-+      ) : (
-+        <MoleculeValues
-+          values={values}
-+          round={round}
-+          loading={loading}
-+          onAnalyse={onAnalyse}
-+          onChangeRound={onChangeRound}
-+        />
-+      )}
+@@ -214,6 +219,10 @@ function AnalyseDialog({
+           </li>
+         ))}
+       </ul>
++      <PolymerValues
++        chains={polymerChains}
++        decimalPlaces={Number(round.roundWeight)}
++      />
      </Dialog>
    );
  }
-@@ -221,6 +259,10 @@ function AnalyseDialog({
+@@ -221,6 +230,13 @@ function AnalyseDialog({
  const mapStateToProps = (state: StoreState) => ({
    values: state.options.analyse.values,
    loading: state.options.analyse.loading,
-+  getStruct: () => {
++  getChains: () => {
 +    const { editor } = state;
-+    return editor.selection() ? editor.structSelected() : editor.struct();
++    return getPolymerChains(
++      editor.struct(),
++      editor.selection() ? editor.explicitSelected().atoms : undefined,
++    );
 +  },
    round: {
      roundWeight: state.options.analyse.roundWeight,
@@ -9014,10 +9826,10 @@ index 0000000000..afc2e23b48
 +}
 diff --git a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.test.tsx b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.test.tsx
 new file mode 100644
-index 0000000000..060cd2b250
+index 0000000000..14c9dcb412
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.test.tsx
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,40 @@
 +import { fireEvent, render, screen } from '@testing-library/react';
 +import type { PolymerChain } from 'ketcher-core';
 +import PolymerValues from './PolymerValues';
@@ -9045,6 +9857,11 @@ index 0000000000..060cd2b250
 +    type('chain-weight', '4446');
 +    expect(getValue('unit-count')).toBe('100');
 +    expect(getValue('chain-weight')).toBe('4446');
++    // Less than the end groups
++    type('chain-weight', '4');
++    expect(getValue('unit-count')).toBe('');
++    type('unit-count', '-3');
++    expect(getValue('chain-weight')).toBe('46.0');
 +  });
 +
 +  it('starts with the number that is drawn', () => {
@@ -9055,7 +9872,7 @@ index 0000000000..060cd2b250
 +});
 diff --git a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.tsx b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.tsx
 new file mode 100644
-index 0000000000..99e5a9cdee
+index 0000000000..d9f1aed120
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.tsx
 @@ -0,0 +1,145 @@
@@ -9129,9 +9946,10 @@ index 0000000000..99e5a9cdee
 +    return showPart(chain.ends) + (chain.isOpen ? ' + *' : '');
 +  };
 +
-+  const weight = getChainWeight(chain, counts.map(Number)).toFixed(
-+    decimalPlaces,
-+  );
++  const weight = getChainWeight(
++    chain,
++    counts.map((count) => Math.max(Number(count), 0)),
++  ).toFixed(decimalPlaces);
 +  const weightTitle = t(`${PREFIX}.chainWeight`);
 +
 +  const changeCount = (index: number, value: string) => {
@@ -9141,9 +9959,8 @@ index 0000000000..99e5a9cdee
 +  const changeWeight = (value: string) => {
 +    setTypedWeight(value);
 +    const count = getUnitCount(chain, Number(value));
-+    if (count !== null) {
-+      setCounts([String(Number(count.toFixed(2)))]);
-+    }
++    // None fits a weight that is less than that of the end groups.
++    setCounts([count === null ? '' : String(Number(count.toFixed(2)))]);
 +  };
 +  const renderWeight = () => {
 +    if (chain.isUnknown) {

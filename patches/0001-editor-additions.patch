@@ -630,14 +630,11 @@ index a53cc6da83..f8d010b4ab 100644
  export * from './text';
 diff --git a/packages/ketcher-core/src/application/editor/actions/repeatingUnit.ts b/packages/ketcher-core/src/application/editor/actions/repeatingUnit.ts
 new file mode 100644
-index 0000000000..9dd48375b2
+index 0000000000..73ff6209da
 --- /dev/null
 +++ b/packages/ketcher-core/src/application/editor/actions/repeatingUnit.ts
-@@ -0,0 +1,84 @@
-+import {
-+  type BracketShape,
-+  getUnitBetweenBonds,
-+} from 'domain/entities/repeatingUnit';
+@@ -0,0 +1,53 @@
++import type { BracketShape } from 'domain/entities/repeatingUnit';
 +import { SGroup } from 'domain/entities/sgroup';
 +import type Restruct from 'application/render/restruct/restruct';
 +import { xor } from 'lodash';
@@ -689,34 +686,6 @@ index 0000000000..9dd48375b2
 +  const action = new Action();
 +  action.addOp(new SGroupAtomsReplace(sgroupId, atoms));
 +  return action.perform(restruct);
-+}
-+
-+/** The atoms of a unit after its bracket went from one bond to another. */
-+export function getUnitWithMovedBracket(
-+  restruct: Restruct,
-+  sgroupId: number,
-+  fromBondId: number,
-+  toBondId: number,
-+): number[] | null {
-+  const struct = restruct.molecule;
-+  const atoms = new Set(struct.sgroups.get(sgroupId)?.atoms ?? []);
-+  const otherBonds = [
-+    ...struct.bonds.filter(
-+      (bondId, { begin, end }) =>
-+        atoms.has(begin) !== atoms.has(end) && bondId !== fromBondId,
-+    ),
-+  ];
-+  if (otherBonds.length !== 1) {
-+    return null;
-+  }
-+
-+  const [otherBondId, { begin, end }] = otherBonds[0];
-+  return getUnitBetweenBonds(
-+    struct,
-+    otherBondId,
-+    toBondId,
-+    atoms.has(begin) ? begin : end,
-+  );
 +}
 diff --git a/packages/ketcher-core/src/application/editor/operations/OperationType.ts b/packages/ketcher-core/src/application/editor/operations/OperationType.ts
 index 08c60d0e78..e0deccb326 100644
@@ -2219,29 +2188,31 @@ index 023e3b2cce..cadbe6ffb3 100644
    // plus
    | 'reaction-plus'
 diff --git a/packages/ketcher-react/src/script/editor/shared/closest.ts b/packages/ketcher-react/src/script/editor/shared/closest.ts
-index 89f99d5a8f..e8def21344 100644
+index 89f99d5a8f..fadb988b75 100644
 --- a/packages/ketcher-react/src/script/editor/shared/closest.ts
 +++ b/packages/ketcher-react/src/script/editor/shared/closest.ts
-@@ -18,6 +18,10 @@ import {
+@@ -18,6 +18,11 @@ import {
    type ReStruct,
    type ImageReferencePositionInfo,
    type RenderOptions,
 +  type SGroup,
++  type Struct,
 +  type UnitBracket,
 +  getDistanceToBracket,
 +  getUnitBrackets,
    Fragment,
    Vec2,
    Scale,
-@@ -49,6 +53,7 @@ type FindMapFn = (
+@@ -49,6 +54,8 @@ type FindMapFn = (
  
  const SELECTION_DISTANCE_COEFFICIENT = 0.4;
  const SELECTION_WITHIN_TEXT = 0;
 +const BRACKET_DISTANCE = 0.2;
++const SUBSCRIPT_REACH = 0.25;
  const SELECTION_DISTANCE_COEFFICIENT_FOR_ATTACHMENT_GROUP = 0.5;
  
  const findMaps: Record<string, FindMapFn> = {
-@@ -553,6 +558,29 @@ function findClosestRxnPlus(restruct: ReStruct, pos: Vec2) {
+@@ -553,6 +560,52 @@ function findClosestRxnPlus(restruct: ReStruct, pos: Vec2) {
    return ret;
  }
  
@@ -2259,25 +2230,51 @@ index 89f99d5a8f..e8def21344 100644
 +  return !isAtBond && dist < BRACKET_DISTANCE ? dist : null;
 +}
 +
-+/** Whether this is on the text by the last bracket, such as an n. */
-+export function isOnSubscript({ labelArea }: SGroup, { x, y }: Vec2): boolean {
++/** How far this is from the text by the last bracket, such as an n. */
++function getDistanceToSubscript({ labelArea }: SGroup, pos: Vec2): number {
 +  if (!labelArea) {
-+    return false;
++    return Infinity;
 +  }
 +  const { p0, p1 } = labelArea;
-+  return p0.x < x && x < p1.x && p0.y < y && y < p1.y;
++  return Vec2.dist(
++    pos,
++    new Vec2(
++      clampCoordinate(pos.x, p0.x, p1.x),
++      clampCoordinate(pos.y, p0.y, p1.y),
++    ),
++  );
++}
++
++/**
++ * Whether this is on that text, or as good as: it is a small one to hit. The
++ * bracket is right beside it, so it has to be closer than that.
++ */
++export function isOnSubscript(
++  struct: Struct,
++  sgroup: SGroup,
++  pos: Vec2,
++): boolean {
++  const distance = getDistanceToSubscript(sgroup, pos);
++  const brackets = getUnitBrackets(struct, sgroup) ?? [];
++  return (
++    distance < SUBSCRIPT_REACH &&
++    brackets.every((bracket) => getDistanceToBracket(bracket, pos) > distance)
++  );
 +}
 +
  function findClosestSGroup(restruct: ReStruct, pos: Vec2) {
    let ret: number | null = null;
    let minDist = SELECTION_DISTANCE_COEFFICIENT;
-@@ -575,6 +603,22 @@ function findClosestSGroup(restruct: ReStruct, pos: Vec2) {
+@@ -575,6 +628,25 @@ function findClosestSGroup(restruct: ReStruct, pos: Vec2) {
        return;
      }
  
-+    if (sg.type === 'SRU' && isOnSubscript(sg, pos)) {
-+      ret = sgid;
-+      minDist = 0;
++    if (sg.type === 'SRU' && isOnSubscript(restruct.molecule, sg, pos)) {
++      const dist = getDistanceToSubscript(sg, pos);
++      if (ret === null || dist < minDist) {
++        ret = sgid;
++        minDist = dist;
++      }
 +      return;
 +    }
 +
@@ -2294,6 +2291,241 @@ index 89f99d5a8f..e8def21344 100644
      const d = sg.bracketDirection;
      const n = d.rotateSC(1, 0);
      const pg = new Vec2(Vec2.dot(pos, d), Vec2.dot(pos, n));
+diff --git a/packages/ketcher-react/src/script/editor/shared/unitBracket.ts b/packages/ketcher-react/src/script/editor/shared/unitBracket.ts
+new file mode 100644
+index 0000000000..59f68871de
+--- /dev/null
++++ b/packages/ketcher-react/src/script/editor/shared/unitBracket.ts
+@@ -0,0 +1,229 @@
++import {
++  type Action,
++  SGroup,
++  Vec2,
++  Pile,
++  CoordinateTransformation,
++  fromSgroupAtomsChange,
++  getBracketShape,
++  getDistanceToBracket,
++  getUnitBetweenBonds,
++  getUnitBrackets,
++  type Struct,
++} from 'ketcher-core';
++import type { Editor } from '../Editor';
++import type { ClosestItemWithMap } from './closest.types';
++
++const BRACKET_REACH = 0.25;
++// Bonds to try, the nearest first, for a place that a bracket can go to.
++const MAX_BONDS_TRIED = 20;
++
++/** A bracket of a repeating unit that is under the cursor. */
++export interface BracketAtCursor {
++  sgroupId: number;
++  // The bond it sits on, and its middle
++  bondId: number;
++  center: Vec2;
++  isAtBond: boolean;
++}
++
++/** The bonds out of a unit, each with its atom inside, when there are two. */
++function getBondsOut(struct: Struct, sgroup: SGroup) {
++  const atoms = new Set(sgroup.atoms);
++  const bonds = [...struct.bonds.entries()]
++    .filter(([, { begin, end }]) => atoms.has(begin) !== atoms.has(end))
++    .map(([bondId, { begin, end }]) => ({
++      bondId,
++      insideId: atoms.has(begin) ? begin : end,
++    }));
++  return bonds.length === 2 ? bonds : null;
++}
++
++/**
++ * The bracket under the cursor, if nothing else is closer to it. Two units may
++ * have a bracket at the same place: then it is that of the unit on this side.
++ */
++export function findBracket(
++  editor: Editor,
++  event: PointerEvent,
++  other: ClosestItemWithMap | null,
++  // Where a bracket crosses its bond, that may have to be reached beside it
++  reachAtBond = BRACKET_REACH,
++): BracketAtCursor | null {
++  const struct = editor.render.ctab.molecule;
++  const position = CoordinateTransformation.pageToModel(event, editor.render);
++  let found: BracketAtCursor | null = null;
++  let minDistance =
++    other && !['bonds', 'sgroups', 'frags'].includes(other.map)
++      ? other.dist
++      : Infinity;
++
++  struct.sgroups.forEach((sgroup, sgroupId) => {
++    if (!getBracketShape(sgroup) || sgroup.isContracted()) return;
++    const brackets = getUnitBrackets(struct, sgroup);
++
++    brackets?.forEach((bracket) => {
++      const { center, out } = bracket;
++      const isAtBond = Vec2.dist(center, position) < BRACKET_REACH;
++      const distance = getDistanceToBracket(bracket, position);
++      const isOutside = Vec2.dot(Vec2.diff(position, center), out) > 0;
++      const compared = distance + (isOutside ? 1e-3 : 0);
++      if (
++        distance >= (isAtBond ? reachAtBond : BRACKET_REACH) ||
++        compared >= minDistance
++      ) {
++        return;
++      }
++      const [closest] = (getBondsOut(struct, sgroup) ?? [])
++        .map(({ bondId }) => ({
++          bondId,
++          away: Vec2.dist(
++            struct.bonds.get(bondId)?.getCenter(struct) ?? center,
++            center,
++          ),
++        }))
++        .sort((a, b) => a.away - b.away);
++      if (closest) {
++        found = { sgroupId, bondId: closest.bondId, center, isAtBond };
++        minDistance = compared;
++      }
++    });
++  });
++  return found;
++}
++
++/** Whether another group would have only a part of these atoms. */
++function overlapsOthers(struct: Struct, sgroupId: number, atoms: number[]) {
++  const unit = new Pile(atoms);
++  return [...struct.sgroups.values()].some((other) => {
++    if (other.id === sgroupId || SGroup.isDataSGroup(other)) {
++      return false;
++    }
++    const common = other.atoms.filter((atomId) => unit.has(atomId)).length;
++    return common > 0 && common < Math.min(unit.size, other.atoms.length);
++  });
++}
++
++/**
++ * Takes a bracket along with the cursor. It is always on a bond, the nearest
++ * of those that it can sit on, so it can be let go anywhere.
++ */
++export class BracketDrag {
++  private readonly editor: Editor;
++  private readonly bracket: BracketAtCursor;
++  private readonly start: Vec2;
++  // The bond of the other bracket, and its atom in the unit
++  private readonly fixedBondId: number | null;
++  private readonly insideId: number | undefined;
++  private readonly units = new Map<number, number[] | null>();
++  private bondId: number;
++  private action: Action | null = null;
++
++  constructor(editor: Editor, event: PointerEvent, bracket: BracketAtCursor) {
++    this.editor = editor;
++    this.bracket = bracket;
++    this.bondId = bracket.bondId;
++    this.start = CoordinateTransformation.pageToModel(event, editor.render);
++
++    const { struct } = this;
++    const sgroup = struct.sgroups.get(bracket.sgroupId);
++    const fixed = (sgroup && getBondsOut(struct, sgroup))?.find(
++      ({ bondId }) => bondId !== bracket.bondId,
++    );
++    this.fixedBondId = fixed?.bondId ?? null;
++    this.insideId = fixed?.insideId;
++  }
++
++  private get struct() {
++    return this.editor.render.ctab.molecule;
++  }
++
++  /** Whether the bracket is now on another bond than it was. */
++  get isMoved(): boolean {
++    return this.action !== null;
++  }
++
++  move(event: PointerEvent) {
++    const cursor = CoordinateTransformation.pageToModel(
++      event,
++      this.editor.render,
++    );
++    const target = this.findBond(
++      this.bracket.center.add(Vec2.diff(cursor, this.start)),
++    );
++    if (target === null || target === this.bondId) return;
++
++    this.undo();
++    this.bondId = target;
++    const atoms = this.getUnit(target);
++    if (atoms && target !== this.bracket.bondId) {
++      this.action = fromSgroupAtomsChange(
++        this.editor.render.ctab,
++        this.bracket.sgroupId,
++        atoms,
++      );
++      this.editor.update(this.action, true);
++    } else {
++      this.editor.render.update(false, null);
++    }
++  }
++
++  /** Lets go of the bracket, as one step to undo. */
++  finish() {
++    if (this.action) {
++      this.editor.update(this.action);
++      this.action = null;
++    }
++  }
++
++  cancel() {
++    if (this.action) {
++      this.undo();
++      this.editor.render.update(false, null);
++    }
++    this.bondId = this.bracket.bondId;
++  }
++
++  private undo() {
++    this.action?.perform(this.editor.render.ctab);
++    this.action = null;
++  }
++
++  private findBond(position: Vec2): number | null {
++    const { struct } = this;
++    const nearest = [...struct.bonds.entries()]
++      .map(([bondId, bond]) => ({
++        bondId,
++        distance: Vec2.dist(bond.getCenter(struct), position),
++      }))
++      .sort((a, b) => a.distance - b.distance)
++      .slice(0, MAX_BONDS_TRIED)
++      .find(({ bondId }) => this.getUnit(bondId) !== null);
++    return nearest?.bondId ?? null;
++  }
++
++  /** The atoms of the unit with the bracket on this bond. */
++  private getUnit(bondId: number): number[] | null {
++    let atoms = this.units.get(bondId);
++    if (atoms === undefined) {
++      atoms =
++        this.fixedBondId === null
++          ? null
++          : getUnitBetweenBonds(
++              this.struct,
++              this.fixedBondId,
++              bondId,
++              this.insideId,
++            );
++      if (
++        atoms &&
++        bondId !== this.bracket.bondId &&
++        overlapsOthers(this.struct, this.bracket.sgroupId, atoms)
++      ) {
++        atoms = null;
++      }
++      this.units.set(bondId, atoms);
++    }
++    return atoms;
++  }
++}
 diff --git a/packages/ketcher-react/src/script/editor/tool/atom.ts b/packages/ketcher-react/src/script/editor/tool/atom.ts
 index 6de8c24955..3d4597e075 100644
 --- a/packages/ketcher-react/src/script/editor/tool/atom.ts
@@ -2408,10 +2640,10 @@ index be320f24af..af3c3cc62b 100644
    // than `unknown[]`, but toolsMap only ever calls these with the correct args.
 diff --git a/packages/ketcher-react/src/script/editor/tool/repeating-unit.test.ts b/packages/ketcher-react/src/script/editor/tool/repeating-unit.test.ts
 new file mode 100644
-index 0000000000..96f39b0459
+index 0000000000..0689e299f0
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/editor/tool/repeating-unit.test.ts
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,220 @@
 +import {
 +  type Action,
 +  Atom,
@@ -2464,7 +2696,8 @@ index 0000000000..96f39b0459
 +    render,
 +    hover: vi.fn(),
 +    errorHandler: vi.fn(),
-+    update: (action: Action) => undo.push(action),
++    update: (action: Action, isPreview?: boolean) =>
++      isPreview || undo.push(action),
 +    selection: (value?: typeof selection) => {
 +      if (value !== undefined) selection = value;
 +      return selection;
@@ -2514,7 +2747,7 @@ index 0000000000..96f39b0459
 +      [...atoms].sort((a, b) => a - b),
 +      data.brackets,
 +    ]);
-+  return { struct, editor, undo, errors, middle, drag, click, getUnits };
++  return { tool, struct, editor, undo, errors, middle, drag, click, getUnits };
 +}
 +
 +describe('RepeatingUnitTool', () => {
@@ -2573,6 +2806,47 @@ index 0000000000..96f39b0459
 +    expect(errors.errorHandler).not.toHaveBeenCalled();
 +  });
 +
++  it('takes a bracket along from its middle, to be let go anywhere', () => {
++    const { editor, undo, middle, drag, click, getUnits } = setup(8);
++    click(1);
++    click(3);
++    drag(middle(3), middle(5).add(new Vec2(0.2, 2)));
++    expect(getUnits()).toEqual([[[2, 3, 4, 5], 'parenthetic']]);
++    expect(undo).toHaveLength(2);
++    undo[1].perform(editor.render.ctab);
++    expect(getUnits()).toEqual([[[2, 3], 'parenthetic']]);
++  });
++
++  it('shows a bracket on its way, and leaves no trace when it comes back', () => {
++    const { tool, undo, middle, click, getUnits } = setup(8);
++    const at = (position: Vec2) => ({ position }) as unknown as PointerEvent;
++    click(1);
++    click(3);
++    tool.mousedown(at(middle(3)));
++    tool.mousemove(at(middle(4)));
++    expect(getUnits()).toEqual([[[2, 3, 4], 'parenthetic']]);
++    tool.mousemove(at(middle(3)));
++    tool.mouseup(at(middle(3)));
++    expect(getUnits()).toEqual([[[2, 3], 'parenthetic']]);
++    expect(undo).toHaveLength(1);
++  });
++
++  it('starts the next unit on the bond where one ends', () => {
++    const { click, getUnits } = setup(8);
++    [1, 3, 3, 5].forEach(click);
++    expect(getUnits()).toEqual([
++      [[2, 3], 'parenthetic'],
++      [[4, 5], 'parenthetic'],
++    ]);
++  });
++
++  it('keeps a bracket out of the middle of another unit', () => {
++    const { middle, drag, click, getUnits } = setup(9);
++    [0, 2, 4, 6].forEach(click);
++    drag(middle(2), middle(5));
++    expect(getUnits()[0]).toEqual([[1, 2, 3, 4], 'parenthetic']);
++  });
++
 +  it('refuses units that overlap in part', () => {
 +    const { errors, click, getUnits } = setup(8);
 +    [1, 4, 2, 6].forEach(click);
@@ -2592,30 +2866,31 @@ index 0000000000..96f39b0459
 +});
 diff --git a/packages/ketcher-react/src/script/editor/tool/repeating-unit.ts b/packages/ketcher-react/src/script/editor/tool/repeating-unit.ts
 new file mode 100644
-index 0000000000..8c653a2e5a
+index 0000000000..1c049e4670
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/editor/tool/repeating-unit.ts
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,244 @@
 +import {
 +  type BracketShape,
 +  CoordinateTransformation,
-+  Pile,
 +  canHaveBracketShape,
 +  checkOverlapping,
 +  fromRepeatingUnitAddition,
-+  fromSgroupAtomsChange,
 +  fromSgroupAttributes,
-+  getDistanceToBracket,
 +  getUnitBetweenBonds,
-+  getUnitBrackets,
-+  getUnitWithMovedBracket,
 +  isRepeatingUnit,
 +  SGroup,
-+  Vec2,
 +} from 'ketcher-core';
 +import type { Editor } from '../Editor';
 +import type { Tool } from './Tool';
++import SGroupTool from './sgroup';
++import { isOnSubscript } from '../shared/closest';
 +import type { ClosestItemWithMap } from '../shared/closest.types';
++import {
++  type BracketAtCursor,
++  BracketDrag,
++  findBracket,
++} from '../shared/unitBracket';
 +
 +export const NO_UNIT_MESSAGE =
 +  'These two bonds do not enclose a repeating unit.';
@@ -2627,14 +2902,15 @@ index 0000000000..8c653a2e5a
 + * Two clicks on bonds put a pair of brackets on them. A drag from one bond to
 + * the other does so too, and so does a selection when the tool is chosen.
 + * A click on a bracket gives it the shape of the tool, and a drag takes it to
-+ * another bond.
++ * another bond. A click on the n is to change it.
 + */
 +class RepeatingUnitTool implements Tool {
 +  private readonly editor: Editor;
 +  private readonly shape: BracketShape;
 +  private firstBondId: number | null = null;
 +  private pressed: ClosestItemWithMap | null = null;
-+  private pressedBracketBondId: number | null = null;
++  private pressedBracket: BracketAtCursor | null = null;
++  private bracketDrag: BracketDrag | null = null;
 +  isNotActiveTool: boolean | undefined;
 +
 +  constructor(editor: Editor, shape: BracketShape) {
@@ -2677,46 +2953,57 @@ index 0000000000..8c653a2e5a
 +  }
 +
 +  mousemove(event: PointerEvent) {
-+    const isBracketDragged = this.pressedBracketBondId !== null;
-+    const item = isBracketDragged
-+      ? this.editor.findItem(event, ['bonds'])
-+      : this.find(event);
-+    this.editor.hover(item, null, event);
++    if (this.bracketDrag) {
++      this.editor.hover(null);
++      this.bracketDrag.move(event);
++      return;
++    }
++    const item = this.find(event);
++    const bracket = findBracket(this.editor, event, item);
++    this.editor.hover(
++      bracket ? { map: 'sgroups', id: bracket.sgroupId } : item,
++      null,
++      event,
++    );
 +  }
 +
 +  mousedown(event: PointerEvent) {
 +    this.pressed = this.find(event);
-+    this.pressedBracketBondId =
-+      this.pressed?.map === 'sgroups'
-+        ? this.getBracketBond(this.pressed.id, event)
-+        : null;
++    this.pressedBracket = findBracket(this.editor, event, this.pressed);
++    this.bracketDrag =
++      this.pressedBracket &&
++      new BracketDrag(this.editor, event, this.pressedBracket);
 +  }
 +
 +  mouseup(event: PointerEvent) {
-+    const { pressed, pressedBracketBondId } = this;
++    const { pressed, pressedBracket, bracketDrag } = this;
 +    this.pressed = null;
-+    this.pressedBracketBondId = null;
++    this.pressedBracket = null;
++    this.bracketDrag = null;
++
++    bracketDrag?.move(event);
++    if (bracketDrag?.isMoved) {
++      bracketDrag.finish();
++      this.setFirstBond(null);
++      return;
++    }
++    if (pressedBracket && !this.isForBond(pressed, pressedBracket)) {
++      this.clickGroup(pressedBracket.sgroupId, event);
++      return;
++    }
 +    if (!pressed) {
 +      this.setFirstBond(null);
 +      return;
 +    }
 +
 +    if (pressed.map === 'sgroups') {
-+      const bondId = this.findBond(event);
-+      const isMoved =
-+        pressedBracketBondId !== null &&
-+        bondId !== null &&
-+        bondId !== pressedBracketBondId &&
-+        this.find(event)?.map !== 'sgroups';
-+      if (isMoved) {
-+        this.moveBracket(pressed.id, pressedBracketBondId, bondId);
-+      } else if (this.find(event)?.id === pressed.id) {
-+        this.changeShape(pressed.id);
++      if (this.find(event)?.id === pressed.id) {
++        this.clickGroup(pressed.id, event);
 +      }
 +      return;
 +    }
 +
-+    const bondId = this.findBond(event);
++    const bondId = pressedBracket ? pressed.id : this.findBond(event);
 +    if (bondId === null) {
 +      return;
 +    }
@@ -2727,12 +3014,32 @@ index 0000000000..8c653a2e5a
 +    this.pickBond(bondId);
 +  }
 +
++  /**
++   * Whether a click here is for the bond under the bracket: the next unit of a
++   * chain can start where this one ends.
++   */
++  private isForBond(
++    pressed: ClosestItemWithMap | null,
++    { sgroupId, isAtBond }: BracketAtCursor,
++  ): boolean {
++    const { data } = this.struct.sgroups.get(sgroupId) ?? {};
++    return (
++      isAtBond &&
++      pressed?.map === 'bonds' &&
++      (this.firstBondId !== null || data?.brackets === this.shape)
++    );
++  }
++
 +  mouseleave() {
++    // The cursor may come back with the button up, so it stays where it is.
++    this.bracketDrag?.finish();
 +    this.pressed = null;
-+    this.pressedBracketBondId = null;
++    this.pressedBracket = null;
++    this.bracketDrag = null;
 +  }
 +
 +  cancel() {
++    this.bracketDrag?.cancel();
 +    this.mouseleave();
 +    this.setFirstBond(null);
 +  }
@@ -2771,6 +3078,23 @@ index 0000000000..8c653a2e5a
 +    );
 +  }
 +
++  private clickGroup(sgroupId: number, event: PointerEvent) {
++    const sgroup = this.struct.sgroups.get(sgroupId);
++    const position = CoordinateTransformation.pageToModel(
++      event,
++      this.editor.render,
++    );
++    if (
++      sgroup?.type === SGroup.TYPES.SRU &&
++      isOnSubscript(this.struct, sgroup, position)
++    ) {
++      this.editor.hover(null);
++      void SGroupTool.sgroupDialog(this.editor, sgroupId);
++    } else {
++      this.changeShape(sgroupId);
++    }
++  }
++
 +  private changeShape(sgroupId: number) {
 +    const sgroup = this.struct.sgroups.get(sgroupId);
 +    if (!sgroup || sgroup.data.brackets === this.shape) {
@@ -2784,66 +3108,6 @@ index 0000000000..8c653a2e5a
 +    );
 +  }
 +
-+  private moveBracket(sgroupId: number, fromBondId: number, toBondId: number) {
-+    const restruct = this.editor.render.ctab;
-+    const atoms = getUnitWithMovedBracket(
-+      restruct,
-+      sgroupId,
-+      fromBondId,
-+      toBondId,
-+    );
-+    if (!atoms) {
-+      this.refuse(NO_UNIT_MESSAGE);
-+    } else if (this.overlapsOthers(sgroupId, atoms)) {
-+      this.refuse(OVERLAP_MESSAGE);
-+    } else {
-+      this.editor.hover(null);
-+      this.editor.update(fromSgroupAtomsChange(restruct, sgroupId, atoms));
-+    }
-+  }
-+
-+  /** Whether another group would have only a part of these atoms. */
-+  private overlapsOthers(sgroupId: number, atoms: number[]): boolean {
-+    const unit = new Pile(atoms);
-+    return [...this.struct.sgroups.values()].some((other) => {
-+      if (other.id === sgroupId || SGroup.isDataSGroup(other)) {
-+        return false;
-+      }
-+      const common = other.atoms.filter((atomId) => unit.has(atomId)).length;
-+      return common > 0 && common < Math.min(unit.size, other.atoms.length);
-+    });
-+  }
-+
-+  /** The bond that the bracket under the cursor sits on. */
-+  private getBracketBond(sgroupId: number, event: PointerEvent): number | null {
-+    const { struct } = this;
-+    const sgroup = struct.sgroups.get(sgroupId);
-+    const brackets = sgroup && getUnitBrackets(struct, sgroup);
-+    if (!brackets || !isRepeatingUnit(struct, sgroup.atoms)) {
-+      return null;
-+    }
-+
-+    const position = CoordinateTransformation.pageToModel(
-+      event,
-+      this.editor.render,
-+    );
-+    const [{ center }] = [...brackets].sort(
-+      (a, b) =>
-+        getDistanceToBracket(a, position) - getDistanceToBracket(b, position),
-+    );
-+    const atoms = new Pile(sgroup.atoms);
-+    const crossingBonds = [...struct.bonds.entries()].filter(
-+      ([, { begin, end }]) => atoms.has(begin) !== atoms.has(end),
-+    );
-+    const [closest] = crossingBonds
-+      .map(([bondId, bond]) => ({
-+        bondId,
-+        distance: Vec2.dist(bond.getCenter(struct), center),
-+      }))
-+      .sort((a, b) => a.distance - b.distance);
-+    return closest?.bondId ?? null;
-+  }
-+
 +  private refuse(message: string) {
 +    this.editor.errorHandler?.(message);
 +  }
@@ -2851,18 +3115,19 @@ index 0000000000..8c653a2e5a
 +
 +export default RepeatingUnitTool;
 diff --git a/packages/ketcher-react/src/script/editor/tool/select/select.ts b/packages/ketcher-react/src/script/editor/tool/select/select.ts
-index 8f82a0ab1e..4beb54b7e0 100644
+index 8f82a0ab1e..d3b2eff4cb 100644
 --- a/packages/ketcher-react/src/script/editor/tool/select/select.ts
 +++ b/packages/ketcher-react/src/script/editor/tool/select/select.ts
-@@ -40,6 +40,7 @@ import LassoHelper from '../helper/lasso';
+@@ -40,6 +40,8 @@ import LassoHelper from '../helper/lasso';
  import { isMergingToMacroMolecule } from '../helper/isMacroMolecule';
  import { atomLongtapEvent } from '../atom';
  import SGroupTool from '../sgroup';
 +import { isOnSubscript } from '../../shared/closest';
++import { BracketDrag, findBracket } from '../../shared/unitBracket';
  import type { Editor, Selection } from '../../Editor';
  import { dropAndMerge } from '../helper/dropAndMerge';
  import { getGroupIdsFromItemArrays } from '../helper/getGroupIdsFromItems';
-@@ -77,6 +78,7 @@ import {
+@@ -77,6 +79,7 @@ import {
  import {
    type DragContext,
    type SelectMode,
@@ -2870,10 +3135,90 @@ index 8f82a0ab1e..4beb54b7e0 100644
    type SimpleObjectSelectionDragContext,
    isArrowDragContext,
    isImageSelectionDragContext,
-@@ -429,6 +431,28 @@ class SelectTool implements Tool {
+@@ -85,6 +88,9 @@ import {
+ } from './select.types';
+ import { createCopyOfSelected } from 'src/script/ui/action/createCopyOfSelected';
+ 
++// Beside this the bond under a bracket can be selected.
++const BRACKET_REACH_AT_BOND = 0.15;
++
+ enum Direction {
+   LEFT,
+   TOP,
+@@ -97,6 +103,7 @@ class SelectTool implements Tool {
+   readonly #lassoHelper: LassoHelper;
+   private readonly editor: Editor;
+   private dragCtx: DragContext = null;
++  private bracketDrag: BracketDrag | null = null;
+   private previousMouseMoveEvent?: PointerEvent;
+   isMouseDown = false;
+   isReadyForCopy = false;
+@@ -132,7 +139,12 @@ class SelectTool implements Tool {
+     const map = getMapsForClosestItem(
+       this.#lassoHelper.fragment || event.altKey,
+     );
+-    const ci = this.editor.findItem(event, map, null);
++    const closestItem = this.editor.findItem(event, map, null);
++    const bracket = this.findBracket(event, closestItem);
++    const ci: ClosestItemWithMap | null = bracket
++      ? { map: 'sgroups', id: bracket.sgroupId, dist: 0 }
++      : closestItem;
++    this.bracketDrag = bracket && new BracketDrag(this.editor, event, bracket);
+ 
+     const selected = {
+       ...(ci?.map === 'atoms' && { atoms: [ci.id] }),
+@@ -254,6 +266,16 @@ class SelectTool implements Tool {
+ 
+     if (dragCtx?.stopTapping) dragCtx.stopTapping();
+ 
++    if (this.bracketDrag) {
++      // The outline is that of the unit as it was.
++      editor.hover(null);
++      this.bracketDrag.move(event);
++      if (this.bracketDrag.isMoved) {
++        editor.selection(null);
++      }
++      return true;
++    }
++
+     if (isArrowDragContext(dragCtx)) {
+       if (dragCtx.action) {
+         dragCtx.action.perform(restruct);
+@@ -384,7 +406,11 @@ class SelectTool implements Tool {
+         const maps = getMapsForClosestItem(
+           this.#lassoHelper.fragment || event.altKey,
+         );
+-        const item = editor.findItem(event, maps, null);
++        const closestItem = editor.findItem(event, maps, null);
++        const bracket = this.findBracket(event, closestItem);
++        const item: ClosestItemWithMap | null = bracket
++          ? { map: 'sgroups', id: bracket.sgroupId, dist: 0 }
++          : closestItem;
+         let hoverTarget: HoverTarget | null = item;
+         let cursorTarget: ClosestItemWithMap | null = item;
+ 
+@@ -421,7 +447,7 @@ class SelectTool implements Tool {
+         handleMovingPosibilityCursor(
+           hoverTarget,
+           this.editor.render.paper.canvas,
+-          getItemCursor(this.editor.render, cursorTarget),
++          bracket ? 'grab' : getItemCursor(this.editor.render, cursorTarget),
+         );
+       }
+     }
+@@ -429,6 +455,40 @@ class SelectTool implements Tool {
      return true;
    }
  
++  /** A bracket that a drag from here takes along, without its atoms. */
++  private findBracket(event: PointerEvent, item: ClosestItemWithMap | null) {
++    const isForSomethingElse =
++      event.altKey || event.shiftKey || isControlKey(event);
++    return isForSomethingElse
++      ? null
++      : findBracket(this.editor, event, item, BRACKET_REACH_AT_BOND);
++  }
++
 +  /** Whether this is a click on the n of a repeating unit, to change it. */
 +  private isSubscriptClicked(
 +    event: PointerEvent,
@@ -2893,13 +3238,31 @@ index 8f82a0ab1e..4beb54b7e0 100644
 +      event,
 +      this.editor.render,
 +    );
-+    return sgroup?.type === SGroup.TYPES.SRU && isOnSubscript(sgroup, position);
++    return (
++      sgroup?.type === SGroup.TYPES.SRU &&
++      isOnSubscript(this.editor.struct(), sgroup, position)
++    );
 +  }
 +
    mouseup(event: PointerEvent) {
      if (!this.isMouseDown) {
        return;
-@@ -517,6 +541,11 @@ class SelectTool implements Tool {
+@@ -436,6 +496,14 @@ class SelectTool implements Tool {
+     this.isMouseDown = false;
+     this.isReadyForCopy = false;
+ 
++    const { bracketDrag } = this;
++    this.bracketDrag = null;
++    if (bracketDrag?.isMoved) {
++      bracketDrag.finish();
++      this.dragCtx = null;
++      return;
++    }
++
+     const editor = this.editor;
+     const selected = editor.selection();
+     const struct = editor.render.ctab;
+@@ -517,6 +585,11 @@ class SelectTool implements Tool {
  
      this.editor.rotateController.rerender();
  
@@ -2911,6 +3274,16 @@ index 8f82a0ab1e..4beb54b7e0 100644
      if (clickedAttachmentGroupId === null) {
        return;
      }
+@@ -675,6 +748,9 @@ class SelectTool implements Tool {
+   mouseleave() {
+     if (this.dragCtx?.stopTapping) this.dragCtx.stopTapping();
+ 
++    this.bracketDrag?.finish();
++    this.bracketDrag = null;
++
+     if (this.dragCtx?.action) {
+       const action = this.dragCtx.action;
+       this.editor.update(action);
 diff --git a/packages/ketcher-react/src/script/editor/tool/sgroup.ts b/packages/ketcher-react/src/script/editor/tool/sgroup.ts
 index 61d0523041..6a3df49f89 100644
 --- a/packages/ketcher-react/src/script/editor/tool/sgroup.ts
@@ -3558,6 +3931,39 @@ index 8b7557805a..92dd98c14f 100644
    formState: store.modal.form,
 +  groups: selectGroups(store),
  }))(LabelEdit);
+diff --git a/packages/ketcher-react/src/script/ui/dialog/toolbox/sgroup.tsx b/packages/ketcher-react/src/script/ui/dialog/toolbox/sgroup.tsx
+index 8e4ca4bd21..8f8adbddff 100644
+--- a/packages/ketcher-react/src/script/ui/dialog/toolbox/sgroup.tsx
++++ b/packages/ketcher-react/src/script/ui/dialog/toolbox/sgroup.tsx
+@@ -22,7 +22,7 @@ import { Dialog, type DialogParams } from '../../views/components';
+ import SDataFieldset from './SDataFieldset';
+ import classes from './sgroup.module.less';
+ import SGroupFieldset from './SGroupFieldset';
+-import { useMemo } from 'react';
++import { useEffect, useMemo } from 'react';
+ 
+ interface SgroupFormResult {
+   type: string;
+@@ -56,6 +56,19 @@ function Sgroup({ formState, ...props }: Readonly<SgroupProps>) {
+   const type = result.type;
+   const availableSchemes = schemes;
+ 
++  // The n of a repeating unit is there to be typed over right away. This comes
++  // after the dialog has taken the focus, as effects of children go first.
++  useEffect(() => {
++    const timeoutId = setTimeout(() => {
++      const label = document.querySelector<HTMLInputElement>(
++        `.${classes.sgroup} input[name="subscript"]`,
++      );
++      label?.focus();
++      label?.select();
++    }, 0);
++    return () => clearTimeout(timeoutId);
++  }, []);
++
+   const serialize = useMemo(
+     () =>
+       type === 'DAT' && result.context && result.fieldName && result.fieldValue
 diff --git a/packages/ketcher-react/src/script/ui/state/handleHotkeysOverItem.ts b/packages/ketcher-react/src/script/ui/state/handleHotkeysOverItem.ts
 index 2606f9c795..b3382a2c7a 100644
 --- a/packages/ketcher-react/src/script/ui/state/handleHotkeysOverItem.ts

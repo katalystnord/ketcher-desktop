@@ -19,6 +19,7 @@ Everything Ketcher offers, as a native desktop app:
 - Stereochemistry support during editing, loading, and saving
 - Undo/redo history
 - Load and save in MDL Molfile, RXN, InChI, ChemAxon Extended SMILES, and CML formats
+- Open ChemSketch files (`.sk2`)
 - Save drawings as SVG, PNG or PDF, in the styles of ACS, RSC, Wiley and Thieme journals
 - Draw polymers with brackets on the bonds, and calculate the weight of the chain with its end groups
 - Zoom, hotkeys, cut/copy/paste

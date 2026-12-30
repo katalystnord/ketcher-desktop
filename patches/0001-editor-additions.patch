@@ -368,6 +368,169 @@ index 0000000000..ec1bded2cb
 +    ]);
 +  });
 +});
+diff --git a/packages/ketcher-core/__tests__/application/editor/actions/unitIons.test.ts b/packages/ketcher-core/__tests__/application/editor/actions/unitIons.test.ts
+new file mode 100644
+index 0000000000..406684b920
+--- /dev/null
++++ b/packages/ketcher-core/__tests__/application/editor/actions/unitIons.test.ts
+@@ -0,0 +1,157 @@
++import {
++  fromAtomAddition,
++  fromIonsJoiningUnits,
++  fromRepeatingUnitAddition,
++} from 'application/editor';
++import { Render, ReStruct } from 'application/render';
++import type { RenderOptions } from 'application/render/render.types';
++import {
++  Atom,
++  Bond,
++  getIonsLeftOut,
++  getKeptIons,
++  getPolymerChains,
++  Struct,
++  Vec2,
++} from 'domain/entities';
++
++/** Eight carbons in a zigzag, with charges on the fourth and the seventh. */
++function createSalt(): Struct {
++  const struct = new Struct();
++  for (let i = 0; i < 8; i++) {
++    struct.atoms.add(
++      new Atom({
++        label: 'C',
++        charge: i === 3 || i === 6 ? -1 : null,
++        pp: new Vec2(i * 0.866, (i % 2) * 0.5),
++      }),
++    );
++    if (i > 0) {
++      addBond(struct, i - 1, i);
++    }
++  }
++  struct.initHalfBonds();
++  struct.initNeighbors();
++  struct.markFragments();
++  return struct;
++}
++
++function addBond(struct: Struct, begin: number, end: number) {
++  struct.bonds.add(new Bond({ begin, end, type: Bond.PATTERN.TYPE.SINGLE }));
++}
++
++const addIon = (struct: Struct, label: string, charge: number, pp: Vec2) =>
++  struct.atoms.add(new Atom({ label, charge, pp }));
++
++const besides = (struct: Struct, atomId: number) =>
++  (struct.atoms.get(atomId) as Atom).pp.add(new Vec2(0, 0.7));
++
++function createRestruct(struct: Struct): ReStruct {
++  const options = { scale: 40, width: 100, height: 100 };
++  const render = new Render(
++    document as unknown as HTMLElement,
++    options as unknown as RenderOptions,
++  );
++  return new ReStruct(struct, render);
++}
++
++const getUnits = (struct: Struct) =>
++  [...struct.sgroups.values()].map(({ atoms }) => atoms);
++
++/** Brackets around atoms, and the ions with them. */
++function addUnit(restruct: ReStruct, atoms: number[]) {
++  const action = fromRepeatingUnitAddition(restruct, atoms, 'square');
++  return action.mergeWith(fromIonsJoiningUnits(restruct));
++}
++
++describe('ions beside a repeating unit', () => {
++  it('are a part of it when they were there before', () => {
++    const struct = createSalt();
++    const sodium = addIon(struct, 'Na', 1, besides(struct, 3));
++    const restruct = createRestruct(struct);
++    const undo = addUnit(restruct, [2, 3]);
++    expect(getUnits(struct)).toEqual([[2, 3, sodium]]);
++    expect(getPolymerChains(struct)[0].units[0].formula).toContain('Na');
++
++    const redo = undo.perform(restruct);
++    expect(getUnits(struct)).toEqual([]);
++    const undoAgain = redo.perform(restruct);
++    expect(getUnits(struct)).toEqual([[2, 3, sodium]]);
++    expect([...(struct.atoms.get(sodium)?.sgs ?? [])]).toHaveLength(1);
++
++    // The same bonds again do not make a second one.
++    fromRepeatingUnitAddition(restruct, [2, 3], 'curly');
++    expect(getUnits(struct)).toEqual([[2, 3, sodium]]);
++    expect(undoAgain.operations.length).toBeGreaterThan(0);
++  });
++
++  it('are when they are added later, as one step', () => {
++    const struct = createSalt();
++    const restruct = createRestruct(struct);
++    addUnit(restruct, [2, 3]);
++    const undo = fromAtomAddition(restruct, besides(struct, 3), {
++      label: 'Na',
++      charge: 1,
++    });
++    undo.mergeWith(fromIonsJoiningUnits(restruct));
++    expect(getUnits(struct)).toEqual([[2, 3, 8]]);
++    const redo = undo.perform(restruct);
++    expect(getUnits(struct)).toEqual([[2, 3]]);
++    expect(struct.atoms.has(8)).toBe(false);
++    redo.perform(restruct);
++    expect(getUnits(struct)).toEqual([[2, 3, 8]]);
++    expect(struct.atoms.get(8)?.sgs.size).toBe(1);
++  });
++
++  it.each([
++    ['of the same charge', -1, 3, 0.7],
++    ['too far away', 1, 3, 1.6],
++    ['by a charge out of the unit', 1, 6, 0.7],
++    ['without a charge', 0, 3, 0.7],
++  ])('are not when %s', (_, charge, atomId, distance) => {
++    const struct = createSalt();
++    const { pp } = struct.atoms.get(atomId) as Atom;
++    addIon(struct, 'Na', charge, pp.add(new Vec2(0, distance)));
++    addUnit(createRestruct(struct), [2, 3]);
++    expect(getUnits(struct)).toEqual([[2, 3]]);
++  });
++
++  it('can have several atoms, and go to the units around it too', () => {
++    const struct = createSalt();
++    (struct.atoms.get(3) as Atom).charge = 1;
++    const restruct = createRestruct(struct);
++    addUnit(restruct, [2, 3]);
++    addUnit(restruct, [1, 2, 3, 4]);
++    const position = besides(struct, 3);
++    const oxygen = addIon(struct, 'O', -1, position);
++    const carbon = addIon(struct, 'C', 0, position.add(new Vec2(0, 1)));
++    addBond(struct, oxygen, carbon);
++    fromIonsJoiningUnits(restruct);
++    expect(getUnits(struct).map((atoms) => atoms.toSorted())).toEqual([
++      [2, 3, oxygen, carbon],
++      [1, 2, 3, 4, oxygen, carbon],
++    ]);
++  });
++
++  it('go with their charge when a bracket is dragged', () => {
++    const struct = createSalt();
++    const sodium = addIon(struct, 'Na', 1, besides(struct, 3));
++    // Put in the brackets by hand, far from any charge
++    const lithium = addIon(struct, 'Li', 1, new Vec2(2, 6));
++    const previous = [2, 3, sodium, lithium];
++    expect(getKeptIons(struct, previous, [2, 3, 4])).toEqual([sodium, lithium]);
++    expect(getKeptIons(struct, previous, [2])).toEqual([lithium]);
++  });
++
++  it('are named when they are not counted', () => {
++    const struct = createSalt();
++    addIon(struct, 'Na', 1, new Vec2(0, 9));
++    addIon(struct, 'Na', 1, new Vec2(3, 9));
++    const calcium = addIon(struct, 'Ca', 2, new Vec2(6, 9));
++    addIon(struct, 'O', 0, new Vec2(9, 9));
++    addUnit(createRestruct(struct), [2, 3]);
++    expect(getIonsLeftOut(struct)).toEqual(['Na+', 'Ca 2+']);
++    expect(getIonsLeftOut(struct, [calcium])).toEqual(['Ca 2+']);
++    expect(getIonsLeftOut(struct, [0])).toEqual([]);
++  });
++});
 diff --git a/packages/ketcher-core/__tests__/application/editor/actions/unitWriteOut.test.ts b/packages/ketcher-core/__tests__/application/editor/actions/unitWriteOut.test.ts
 new file mode 100644
 index 0000000000..e155efd6a7
@@ -1584,12 +1747,16 @@ index 9bf409ead9..d1251232f5 100644
    action.addOp(new RxnArrowDelete(id));
 diff --git a/packages/ketcher-core/src/application/editor/actions/repeatingUnit.ts b/packages/ketcher-core/src/application/editor/actions/repeatingUnit.ts
 new file mode 100644
-index 0000000000..73ff6209da
+index 0000000000..b6ba099cb6
 --- /dev/null
 +++ b/packages/ketcher-core/src/application/editor/actions/repeatingUnit.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,76 @@
 +import type { BracketShape } from 'domain/entities/repeatingUnit';
 +import { SGroup } from 'domain/entities/sgroup';
++import {
++  getAtomsBondedTo,
++  getGroupsWithNewIons,
++} from 'domain/entities/unitIons';
 +import type Restruct from 'application/render/restruct/restruct';
 +import { xor } from 'lodash';
 +import {
@@ -1614,8 +1781,11 @@ index 0000000000..73ff6209da
 +): Action {
 +  const { sgroups } = restruct.molecule;
 +  const existingId = sgroups.find(
-+    (_, { type, atoms: groupAtoms }) =>
-+      type === SGroup.TYPES.SRU && xor(groupAtoms, atoms).length === 0,
++    // Ions in it do not make it another one.
++    (_, sgroup) =>
++      sgroup.type === SGroup.TYPES.SRU &&
++      xor(getAtomsBondedTo(restruct.molecule, sgroup, atoms), atoms).length ===
++        0,
 +  );
 +  if (existingId !== null) {
 +    return fromSgroupAttributes(restruct, existingId, { brackets: shape });
@@ -1639,6 +1809,22 @@ index 0000000000..73ff6209da
 +): Action {
 +  const action = new Action();
 +  action.addOp(new SGroupAtomsReplace(sgroupId, atoms));
++  return action.perform(restruct);
++}
++
++// The atoms and groups of the same step have to be there first, which is up to a
++// priority of 110.
++const AFTER_ALL_OTHERS = 200;
++
++/**
++ * Gives ions that lie next to an opposite charge in a repeating unit to that
++ * unit. This is for the end of any change; it can be a part of the same step.
++ */
++export function fromIonsJoiningUnits(restruct: Restruct): Action {
++  const action = new Action();
++  getGroupsWithNewIons(restruct.molecule).forEach((atoms, sgroupId) => {
++    action.addOp(new SGroupAtomsReplace(sgroupId, atoms, [], AFTER_ALL_OTHERS));
++  });
 +  return action.perform(restruct);
 +}
 diff --git a/packages/ketcher-core/src/application/editor/actions/rotate.ts b/packages/ketcher-core/src/application/editor/actions/rotate.ts
@@ -2344,10 +2530,10 @@ index 873c917bdf..8878f8cedc 100644
  export * from './plus';
 diff --git a/packages/ketcher-core/src/application/editor/operations/sgroup/SGroupAtomsReplace.ts b/packages/ketcher-core/src/application/editor/operations/sgroup/SGroupAtomsReplace.ts
 new file mode 100644
-index 0000000000..ca4e21173d
+index 0000000000..e16c95076f
 --- /dev/null
 +++ b/packages/ketcher-core/src/application/editor/operations/sgroup/SGroupAtomsReplace.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,53 @@
 +import type { ReStruct } from 'application/render';
 +import { BaseOperation } from '../BaseOperation';
 +import { OperationType } from '../OperationType';
@@ -2362,8 +2548,10 @@ index 0000000000..ca4e21173d
 +    private readonly sgroupId: number,
 +    private readonly atoms: readonly number[],
 +    private previousAtoms: readonly number[] = [],
++    // Undoing goes the other way around: what was last is then first.
++    priority = 0,
 +  ) {
-+    super(OperationType.S_GROUP_ATOMS_REPLACE);
++    super(OperationType.S_GROUP_ATOMS_REPLACE, priority);
 +  }
 +
 +  execute(restruct: ReStruct) {
@@ -2395,6 +2583,7 @@ index 0000000000..ca4e21173d
 +      this.sgroupId,
 +      this.previousAtoms,
 +      this.atoms,
++      -this.priority,
 +    );
 +  }
 +}
@@ -3121,16 +3310,17 @@ index 0000000000..7cfb205819
 +  });
 +}
 diff --git a/packages/ketcher-core/src/domain/entities/index.ts b/packages/ketcher-core/src/domain/entities/index.ts
-index 0441e4c535..907a30de9d 100644
+index 0441e4c535..ed40c984de 100644
 --- a/packages/ketcher-core/src/domain/entities/index.ts
 +++ b/packages/ketcher-core/src/domain/entities/index.ts
-@@ -29,6 +29,9 @@ export * from './rgroupAttachmentPoint';
+@@ -29,6 +29,10 @@ export * from './rgroupAttachmentPoint';
  export * from './rxnArrow';
  export * from './rxnPlus';
  export * from './sgroup';
 +export * from './repeatingUnit';
 +export * from './heldArrow';
 +export * from './polymerChain';
++export * from './unitIons';
  export * from './sgroupForest';
  export * from './simpleObject';
  export * from './struct';
@@ -3718,6 +3908,181 @@ index b7e83e3725..70faafc2e1 100644
  
      this.hover = false;
      this.hovering = null;
+diff --git a/packages/ketcher-core/src/domain/entities/unitIons.ts b/packages/ketcher-core/src/domain/entities/unitIons.ts
+new file mode 100644
+index 0000000000..4ee1247292
+--- /dev/null
++++ b/packages/ketcher-core/src/domain/entities/unitIons.ts
+@@ -0,0 +1,169 @@
++import { Elements } from 'domain/constants';
++import { getMolecules } from './polymerChain';
++import { SGroup } from './sgroup';
++import type { Struct } from './struct';
++import { Vec2 } from './vec2';
++
++/**
++ * Ions beside a polymer. A sodium next to the oxygen of a repeating unit is a
++ * part of that unit, although no bond says so.
++ */
++
++// How far an ion may be from the charge it goes with, in bond lengths
++const ION_REACH = 1.5;
++
++const getCharge = (struct: Struct, atomId: number) =>
++  struct.atoms.get(atomId)?.charge ?? 0;
++
++const getTotalCharge = (struct: Struct, atoms: number[]) =>
++  atoms.reduce((sum, atomId) => sum + getCharge(struct, atomId), 0);
++
++const isUnit = ({ type }: SGroup) => type === SGroup.TYPES.SRU;
++
++const getGroups = (struct: Struct) =>
++  [...struct.sgroups.values()].filter((sgroup) => !SGroup.isDataSGroup(sgroup));
++
++/** The atom of the nearest opposite charge in another molecule. */
++function findOppositeCharge(struct: Struct, ion: number[]): number | null {
++  const sign = Math.sign(getTotalCharge(struct, ion));
++  if (sign === 0) {
++    return null;
++  }
++  const charged = ion.filter(
++    (atomId) => Math.sign(getCharge(struct, atomId)) === sign,
++  );
++  const own = new Set(ion);
++  let nearest: number | null = null;
++  let minDistance = ION_REACH;
++  struct.atoms.forEach((atom, atomId) => {
++    if (Math.sign(atom.charge ?? 0) !== -sign || own.has(atomId)) return;
++    charged.forEach((chargedId) => {
++      const position = struct.atoms.get(chargedId)?.pp;
++      const distance = position ? Vec2.dist(position, atom.pp) : Infinity;
++      if (distance <= minDistance) {
++        minDistance = distance;
++        nearest = atomId;
++      }
++    });
++  });
++  return nearest;
++}
++
++/**
++ * The groups that get ions, and all their atoms then: a unit with an opposite
++ * charge next to an ion, and what is around that unit.
++ */
++export function getGroupsWithNewIons(struct: Struct): Map<number, number[]> {
++  const result = new Map<number, number[]>();
++  const groups = getGroups(struct);
++  if (!groups.some(isUnit)) {
++    return result;
++  }
++
++  getMolecules(struct).forEach((ion) => {
++    if (getTotalCharge(struct, ion) === 0) return;
++    const own = new Set(ion);
++    // One that is a part of a group already is where it was put.
++    const isFree = groups.every((group) => {
++      const inside = group.atoms.filter((atomId) => own.has(atomId)).length;
++      return inside === 0 || (inside === group.atoms.length && !isUnit(group));
++    });
++    const target = isFree ? findOppositeCharge(struct, ion) : null;
++    if (target === null) return;
++    const [unit] = groups
++      .filter((group) => isUnit(group) && group.atoms.includes(target))
++      .sort((a, b) => a.atoms.length - b.atoms.length);
++    if (!unit) return;
++    groups
++      .filter(({ atoms }) =>
++        unit.atoms.every((atomId) => atoms.includes(atomId)),
++      )
++      .forEach(({ id, atoms }) => {
++        result.set(id, [...(result.get(id) ?? atoms), ...ion]);
++      });
++  });
++  return result;
++}
++
++/**
++ * What of a unit has no bond to its chain, and stays in it when a bracket goes
++ * to another bond: not the ions of a charge that is then outside.
++ */
++export function getKeptIons(
++  struct: Struct,
++  previousAtoms: number[],
++  atoms: number[],
++): number[] {
++  const previous = new Set(previousAtoms);
++  const unit = new Set(atoms);
++  return getMolecules(struct)
++    .filter((molecule) =>
++      molecule.every((atomId) => previous.has(atomId) && !unit.has(atomId)),
++    )
++    .filter((ion) => {
++      const target = findOppositeCharge(struct, ion);
++      return target === null || unit.has(target);
++    })
++    .flat();
++}
++
++/** The atoms of a group that have a bond, or more, to any of these. */
++export function getAtomsBondedTo(
++  struct: Struct,
++  sgroup: SGroup,
++  atoms: number[],
++): number[] {
++  const bonded = new Set(
++    getMolecules(struct)
++      .filter((molecule) => atoms.some((atomId) => molecule.includes(atomId)))
++      .flat(),
++  );
++  return sgroup.atoms.filter((atomId) => bonded.has(atomId));
++}
++
++/** The formula of an ion with its charge: Na+, Ca 2+. */
++function getIonName(struct: Struct, ion: number[]): string {
++  const counts = new Map<string, number>();
++  const add = (label: string, count: number) => {
++    if (count > 0) counts.set(label, (counts.get(label) ?? 0) + count);
++  };
++  ion.forEach((atomId) => {
++    const atom = struct.atoms.get(atomId);
++    if (!atom) return;
++    if (Elements.get(atom.label)) add(atom.label, 1);
++    add('H', atom.implicitH);
++  });
++  const hasCarbon = counts.has('C');
++  const getRank = (label: string) => {
++    if (label === 'C') return 0;
++    return label === 'H' && hasCarbon ? 1 : 2;
++  };
++  const formula = [...counts]
++    .sort(([a], [b]) => getRank(a) - getRank(b) || (a < b ? -1 : Number(a > b)))
++    .map(([label, count]) => (count === 1 ? label : `${label}${count}`))
++    .join('');
++  const charge = getTotalCharge(struct, ion);
++  const sign = charge > 0 ? '+' : '-';
++  // A number would be taken for one of atoms without a gap.
++  return Math.abs(charge) === 1
++    ? formula + sign
++    : `${formula} ${Math.abs(charge)}${sign}`;
++}
++
++/** The ions that are not in a polymer chain, nor in its weight, each once. */
++export function getIonsLeftOut(
++  struct: Struct,
++  selectedAtomIds: Iterable<number> = struct.atoms.keys(),
++): string[] {
++  const units = [...struct.sgroups.values()].filter(isUnit);
++  const selected = new Set(selectedAtomIds);
++  const names = getMolecules(struct, isUnit)
++    .filter(
++      (molecule) =>
++        molecule.some((atomId) => selected.has(atomId)) &&
++        !units.some(({ atoms }) => molecule.includes(atoms[0])) &&
++        getTotalCharge(struct, molecule) !== 0,
++    )
++    .map((ion) => getIonName(struct, ion));
++  return [...new Set(names)];
++}
 diff --git a/packages/ketcher-core/src/domain/helpers/hapticBond.ts b/packages/ketcher-core/src/domain/helpers/hapticBond.ts
 index c82e46086c..1ec267f112 100644
 --- a/packages/ketcher-core/src/domain/helpers/hapticBond.ts
@@ -5600,7 +5965,7 @@ index 06774cbf00..ccea3a177a 100644
      "editSelectedAtomsEllipsis": "Edit selected atoms...",
      "editSelectedBondsEllipsis": "Edit selected bonds...",
 diff --git a/packages/ketcher-react/src/locales/en/dialogs.json b/packages/ketcher-react/src/locales/en/dialogs.json
-index 2b51d2cf9b..d0cb4b7552 100644
+index 2b51d2cf9b..ecbeb22f25 100644
 --- a/packages/ketcher-react/src/locales/en/dialogs.json
 +++ b/packages/ketcher-react/src/locales/en/dialogs.json
 @@ -51,7 +51,13 @@
@@ -5618,7 +5983,7 @@ index 2b51d2cf9b..d0cb4b7552 100644
      },
      "openOptions": {
        "pasteFromClipboard": "Paste from clipboard",
-@@ -142,6 +148,14 @@
+@@ -142,6 +148,15 @@
        "mergeMetaFailedError": "Failed to preserve metadata while applying 3D structure."
      },
      "analyse": {
@@ -5628,12 +5993,13 @@ index 2b51d2cf9b..d0cb4b7552 100644
 +        "unit": "Repeating unit",
 +        "unitCount": "Number of units",
 +        "chainWeight": "Chain weight (g/mol)",
-+        "unknownWeight": "unknown: some atoms have no weight"
++        "unknownWeight": "unknown: some atoms have no weight",
++        "notCounted": "Not counted"
 +      },
        "dialogTitle": "Calculated Values",
        "chemicalFormula": "Chemical Formula",
        "molecularWeight": "Molecular Weight",
-@@ -220,6 +234,20 @@
+@@ -220,6 +235,20 @@
        "dialogTitle": "S-Group Properties",
        "typeLabel": "Type"
      },
@@ -5654,7 +6020,7 @@ index 2b51d2cf9b..d0cb4b7552 100644
      "labelEditDialog": {
        "dialogTitle": "Label Edit"
      },
-@@ -387,6 +415,13 @@
+@@ -387,6 +416,13 @@
            "title": "Polymer label",
            "invalidMessage": "SRU subscript should not be empty and contain double quotes"
          },
@@ -5718,7 +6084,7 @@ index 4f30b3f792..eb263a8c10 100644
      "editSelectedAtomsEllipsis": "Editar átomos seleccionados...",
      "editSelectedBondsEllipsis": "Editar enlaces seleccionados...",
 diff --git a/packages/ketcher-react/src/locales/es/dialogs.json b/packages/ketcher-react/src/locales/es/dialogs.json
-index a1243f753e..5460460fb2 100644
+index a1243f753e..11aacbd65a 100644
 --- a/packages/ketcher-react/src/locales/es/dialogs.json
 +++ b/packages/ketcher-react/src/locales/es/dialogs.json
 @@ -51,7 +51,13 @@
@@ -5736,7 +6102,7 @@ index a1243f753e..5460460fb2 100644
      },
      "openOptions": {
        "pasteFromClipboard": "Pegar desde el portapapeles",
-@@ -142,6 +148,14 @@
+@@ -142,6 +148,15 @@
        "mergeMetaFailedError": "No se pudieron conservar los metadatos al aplicar la estructura 3D."
      },
      "analyse": {
@@ -5746,12 +6112,13 @@ index a1243f753e..5460460fb2 100644
 +        "unit": "Unidad repetitiva",
 +        "unitCount": "Número de unidades",
 +        "chainWeight": "Peso de la cadena (g/mol)",
-+        "unknownWeight": "desconocido: algunos átomos no tienen peso"
++        "unknownWeight": "desconocido: algunos átomos no tienen peso",
++        "notCounted": "No se cuentan"
 +      },
        "dialogTitle": "Valores calculados",
        "chemicalFormula": "Fórmula química",
        "molecularWeight": "Peso molecular",
-@@ -220,6 +234,20 @@
+@@ -220,6 +235,20 @@
        "dialogTitle": "Propiedades del grupo S",
        "typeLabel": "Tipo"
      },
@@ -5772,7 +6139,7 @@ index a1243f753e..5460460fb2 100644
      "labelEditDialog": {
        "dialogTitle": "Editar etiqueta"
      },
-@@ -387,6 +415,13 @@
+@@ -387,6 +416,13 @@
            "title": "Etiqueta del polímero",
            "invalidMessage": "El subíndice SRU no debe estar vacío ni contener comillas dobles"
          },
@@ -5833,7 +6200,7 @@ index 2f7fdff2ff..2bd08fe11b 100644
      "editSelectedAtomsEllipsis": "编辑选中的原子…",
      "editSelectedBondsEllipsis": "编辑选中的键…",
 diff --git a/packages/ketcher-react/src/locales/zh-CN/dialogs.json b/packages/ketcher-react/src/locales/zh-CN/dialogs.json
-index 9162455cbc..06f044685e 100644
+index 9162455cbc..f7f316396b 100644
 --- a/packages/ketcher-react/src/locales/zh-CN/dialogs.json
 +++ b/packages/ketcher-react/src/locales/zh-CN/dialogs.json
 @@ -51,7 +51,13 @@
@@ -5851,7 +6218,7 @@ index 9162455cbc..06f044685e 100644
      },
      "openOptions": {
        "pasteFromClipboard": "从剪贴板粘贴",
-@@ -142,6 +148,14 @@
+@@ -142,6 +148,15 @@
        "mergeMetaFailedError": "应用 3D 结构时无法保留元数据。"
      },
      "analyse": {
@@ -5861,12 +6228,13 @@ index 9162455cbc..06f044685e 100644
 +        "unit": "重复单元",
 +        "unitCount": "单元数",
 +        "chainWeight": "链分子量 (g/mol)",
-+        "unknownWeight": "未知：部分原子没有质量"
++        "unknownWeight": "未知：部分原子没有质量",
++        "notCounted": "未计入"
 +      },
        "dialogTitle": "计算值",
        "chemicalFormula": "化学式",
        "molecularWeight": "分子量",
-@@ -220,6 +234,20 @@
+@@ -220,6 +235,20 @@
        "dialogTitle": "S-基团属性",
        "typeLabel": "类型"
      },
@@ -5887,7 +6255,7 @@ index 9162455cbc..06f044685e 100644
      "labelEditDialog": {
        "dialogTitle": "标签编辑"
      },
-@@ -387,6 +415,13 @@
+@@ -387,6 +416,13 @@
            "title": "聚合物标签",
            "invalidMessage": "SRU 下标不能为空且不能包含双引号"
          },
@@ -5938,10 +6306,18 @@ index 023e3b2cce..2a0e43efc8 100644
    // plus
    | 'reaction-plus'
 diff --git a/packages/ketcher-react/src/script/editor/Editor.ts b/packages/ketcher-react/src/script/editor/Editor.ts
-index 08e647a058..83f98b8370 100644
+index 08e647a058..a2d32fe6dd 100644
 --- a/packages/ketcher-react/src/script/editor/Editor.ts
 +++ b/packages/ketcher-react/src/script/editor/Editor.ts
-@@ -126,6 +126,7 @@ import type {
+@@ -92,6 +92,7 @@ import {
+   Visel,
+   paperPathFromSVGElement,
+   assert,
++  fromIonsJoiningUnits,
+ } from 'ketcher-core';
+ import {
+   DOMSubscription,
+@@ -126,6 +127,7 @@ import type {
    ToolConstructorInterface,
    ToolEventHandlerName,
  } from './tool/Tool';
@@ -5949,7 +6325,7 @@ index 08e647a058..83f98b8370 100644
  import { getSelectionMap, getStructCenter } from './utils/structLayout';
  import { createMonomerCreationWizardZoomCalculator } from './utils/monomerCreationWizardZoom';
  import { isNumber } from 'lodash';
-@@ -273,6 +274,8 @@ export type FinishNewMonomersCreationData = {
+@@ -273,6 +275,8 @@ export type FinishNewMonomersCreationData = {
  
  class Editor implements KetcherEditor {
    ketcherId: string;
@@ -5958,6 +6334,16 @@ index 08e647a058..83f98b8370 100644
    #origin?: Action | null;
    render: Render;
    private readonly getMonomerCreationWizardZoom =
+@@ -4079,6 +4083,9 @@ class Editor implements KetcherEditor {
+       this.render.update(true, null); // force
+     } else {
+       if (!shouldIgnoreHistory && !action.isDummy(this.render.ctab)) {
++        if (!this.isMonomerCreationWizardActive) {
++          action.mergeWith(fromIonsJoiningUnits(this.render.ctab));
++        }
+         this.addHistoryAction(action);
+       }
+       this.render.update(false, null);
 diff --git a/packages/ketcher-react/src/script/editor/shared/closest.ts b/packages/ketcher-react/src/script/editor/shared/closest.ts
 index 89f99d5a8f..fadb988b75 100644
 --- a/packages/ketcher-react/src/script/editor/shared/closest.ts
@@ -6064,10 +6450,10 @@ index 89f99d5a8f..fadb988b75 100644
      const pg = new Vec2(Vec2.dot(pos, d), Vec2.dot(pos, n));
 diff --git a/packages/ketcher-react/src/script/editor/shared/unitBracket.ts b/packages/ketcher-react/src/script/editor/shared/unitBracket.ts
 new file mode 100644
-index 0000000000..59f68871de
+index 0000000000..29643042f0
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/editor/shared/unitBracket.ts
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,236 @@
 +import {
 +  type Action,
 +  SGroup,
@@ -6077,6 +6463,7 @@ index 0000000000..59f68871de
 +  fromSgroupAtomsChange,
 +  getBracketShape,
 +  getDistanceToBracket,
++  getKeptIons,
 +  getUnitBetweenBonds,
 +  getUnitBrackets,
 +  type Struct,
@@ -6185,6 +6572,7 @@ index 0000000000..59f68871de
 +  // The bond of the other bracket, and its atom in the unit
 +  private readonly fixedBondId: number | null;
 +  private readonly insideId: number | undefined;
++  private readonly startAtoms: number[];
 +  private readonly units = new Map<number, number[] | null>();
 +  private bondId: number;
 +  private action: Action | null = null;
@@ -6202,6 +6590,7 @@ index 0000000000..59f68871de
 +    );
 +    this.fixedBondId = fixed?.bondId ?? null;
 +    this.insideId = fixed?.insideId;
++    this.startAtoms = [...(sgroup?.atoms ?? [])];
 +  }
 +
 +  private get struct() {
@@ -6291,6 +6680,10 @@ index 0000000000..59f68871de
 +        overlapsOthers(this.struct, this.bracket.sgroupId, atoms)
 +      ) {
 +        atoms = null;
++      }
++      if (atoms) {
++        const { struct, startAtoms } = this;
++        atoms = [...atoms, ...getKeptIons(struct, startAtoms, atoms)];
 +      }
 +      this.units.set(bondId, atoms);
 +    }
@@ -9729,31 +10122,35 @@ index 0000000000..e158ce262f
 +  });
 +});
 diff --git a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx
-index 2c468789ce..5d3b7fb86d 100644
+index 2c468789ce..ecc32645a7 100644
 --- a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx
 +++ b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/Analyse.tsx
-@@ -14,9 +14,10 @@
+@@ -14,9 +14,14 @@
   * limitations under the License.
   ***************************************************************************/
  
 -import { FormulaInput, FrozenInput } from './components';
 +import { FormulaInput, FrozenInput, PolymerValues } from './components';
-+import { getPolymerChains, type PolymerChain } from 'ketcher-core';
++import {
++  getIonsLeftOut,
++  getPolymerChains,
++  type PolymerChain,
++} from 'ketcher-core';
  
 -import { type ReactElement, useEffect, useMemo } from 'react';
 +import { type ReactElement, useEffect, useMemo, useState } from 'react';
  import type { Action } from 'redux';
  import { useTranslation } from 'react-i18next';
  import { connect } from 'react-redux';
-@@ -53,6 +54,7 @@ interface AnalyseDialogProps extends DialogParams {
+@@ -53,6 +58,7 @@ interface AnalyseDialogProps extends DialogParams {
    values: AnalyseValues | null;
    round: RoundSettings;
    loading: boolean;
-+  getChains: () => PolymerChain[];
++  getChains: () => { chains: PolymerChain[]; ionsLeftOut: string[] };
  }
  
  interface AnalyseDialogCallProps {
-@@ -158,6 +160,7 @@ function AnalyseDialog({
+@@ -158,6 +164,7 @@ function AnalyseDialog({
    loading,
    onAnalyse,
    onChangeRound,
@@ -9761,36 +10158,41 @@ index 2c468789ce..5d3b7fb86d 100644
    ...props
  }: Props) {
    const { t } = useTranslation(['common', 'dialogs']);
-@@ -172,6 +175,8 @@ function AnalyseDialog({
+@@ -172,6 +179,8 @@ function AnalyseDialog({
        ),
      [t],
    );
 +  // What is drawn does not change while the dialog is open.
-+  const [polymerChains] = useState(getChains);
++  const [{ chains, ionsLeftOut }] = useState(getChains);
  
    return (
      <Dialog
-@@ -214,6 +219,10 @@ function AnalyseDialog({
+@@ -214,6 +223,11 @@ function AnalyseDialog({
            </li>
          ))}
        </ul>
 +      <PolymerValues
-+        chains={polymerChains}
++        chains={chains}
++        ionsLeftOut={ionsLeftOut}
 +        decimalPlaces={Number(round.roundWeight)}
 +      />
      </Dialog>
    );
  }
-@@ -221,6 +230,13 @@ function AnalyseDialog({
+@@ -221,6 +235,17 @@ function AnalyseDialog({
  const mapStateToProps = (state: StoreState) => ({
    values: state.options.analyse.values,
    loading: state.options.analyse.loading,
 +  getChains: () => {
 +    const { editor } = state;
-+    return getPolymerChains(
-+      editor.struct(),
-+      editor.selection() ? editor.explicitSelected().atoms : undefined,
-+    );
++    const struct = editor.struct();
++    const selected = editor.selection()
++      ? editor.explicitSelected().atoms
++      : undefined;
++    return {
++      chains: getPolymerChains(struct, selected),
++      ionsLeftOut: getIonsLeftOut(struct, selected),
++    };
 +  },
    round: {
      roundWeight: state.options.analyse.roundWeight,
@@ -9826,10 +10228,10 @@ index 0000000000..afc2e23b48
 +}
 diff --git a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.test.tsx b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.test.tsx
 new file mode 100644
-index 0000000000..14c9dcb412
+index 0000000000..bbdc3f681c
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.test.tsx
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,56 @@
 +import { fireEvent, render, screen } from '@testing-library/react';
 +import type { PolymerChain } from 'ketcher-core';
 +import PolymerValues from './PolymerValues';
@@ -9869,13 +10271,29 @@ index 0000000000..14c9dcb412
 +    render(<PolymerValues chains={[{ ...chain, units }]} decimalPlaces={0} />);
 +    expect(getValue('chain-weight')).toBe('926');
 +  });
++
++  it('names ions that are not counted', () => {
++    const { rerender } = render(
++      <PolymerValues
++        chains={[chain]}
++        ionsLeftOut={['Na+', 'Cl-']}
++        decimalPlaces={1}
++      />,
++    );
++    expect(screen.getByTestId('ions-left-out').textContent).toBe('Na+, Cl-');
++    // Without a polymer all is counted.
++    rerender(
++      <PolymerValues chains={[]} ionsLeftOut={['Na+']} decimalPlaces={1} />,
++    );
++    expect(screen.queryByTestId('ions-left-out')).toBeNull();
++  });
 +});
 diff --git a/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.tsx b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.tsx
 new file mode 100644
-index 0000000000..d9f1aed120
+index 0000000000..2c2287a323
 --- /dev/null
 +++ b/packages/ketcher-react/src/script/ui/views/modal/components/process/Analyse/components/PolymerValues/PolymerValues.tsx
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,158 @@
 +import { Fragment, useState } from 'react';
 +import { useTranslation } from 'react-i18next';
 +import {
@@ -9891,6 +10309,8 @@ index 0000000000..d9f1aed120
 +
 +interface Props {
 +  chains: PolymerChain[];
++  // Ions that belong to none of them
++  ionsLeftOut?: string[];
 +  decimalPlaces: number;
 +}
 +
@@ -10006,7 +10426,12 @@ index 0000000000..d9f1aed120
 +}
 +
 +/** Polymers: end groups, units, and what a chain weighs with n of them. */
-+function PolymerValues({ chains, decimalPlaces }: Readonly<Props>) {
++function PolymerValues({
++  chains,
++  ionsLeftOut = [],
++  decimalPlaces,
++}: Readonly<Props>) {
++  const { t } = useTranslation(['dialogs']);
 +  return (
 +    <>
 +      {chains.map((chain) => (
@@ -10016,6 +10441,12 @@ index 0000000000..d9f1aed120
 +          decimalPlaces={decimalPlaces}
 +        />
 +      ))}
++      {chains.length > 0 && ionsLeftOut.length > 0 && (
++        <div className={classes.chain}>
++          <span>{t(`${PREFIX}.notCounted`)}:</span>
++          <span data-testid="ions-left-out">{ionsLeftOut.join(', ')}</span>
++        </div>
++      )}
 +    </>
 +  );
 +}

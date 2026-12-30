@@ -15,6 +15,7 @@ Version numbers match the bundled Ketcher release exactly — see [CONTRIBUTING.
 
 - Repeating units of polymers with the S-Group tool: click two bonds and the brackets sit on them, while the atoms outside stay as drawn, as end groups. The arrow on the tool has square, round and curly brackets. Drag a bracket, with this or the select tool, and it moves from bond to bond with the mouse. Click it with another kind of brackets to change its shape, or with the same kind to open its properties. Click the n and type to change it. Atoms and selections open the S-Group dialog as before; a single bond now does so with the second click. Export to CDXML and MOL V3000 still writes all brackets as square ones.
 - Weights of polymers: Calculated Values shows the formula and weight of the repeating unit and of the end groups, and the weight of the whole chain for a number of units, or the number of units for a weight.
+- Salts of polymers: an ion next to an opposite charge in a repeating unit joins the unit by itself, before or after the brackets are drawn, and pointing at the brackets shows what is in them. Calculated Values names the ions that are not counted.
 - Faster drawing. With the pointer over an atom or a bond, 5 to 8 grow a ring; over an atom, g grows two methyl groups. Press Enter over an atom to type its label, which can now be a group such as Ph or Boc.
 - Align and distribute: select two or more molecules and use Align in the right-click menu.
 - Journal styles: Settings, Manage Settings, Reset to now has RSC, Wiley and Thieme next to ACS.
